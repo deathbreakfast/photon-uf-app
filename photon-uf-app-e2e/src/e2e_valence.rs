@@ -81,6 +81,8 @@ const E2E_SINGLE_ORDERS: usize = 27;
 /// Key on [`E2E_SEARCH_ORDERS`] orders.
 const E2E_SEARCH_KEY: &str = "ord-search";
 const E2E_SEARCH_ORDERS: usize = 3;
+/// `order_id` of the one order published without a key.
+const E2E_UNKEYED_ORDER: &str = "ord-nokey";
 /// Key of the order whose payload is trimmed.
 const E2E_EXPIRED_KEY: &str = "ord-expired";
 
@@ -485,8 +487,8 @@ async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds
     })
 }
 
-/// Orders: 27 single-key orders (one published by a person), three under one search key,
-/// and one whose payload is trimmed after `fraud-check` dead-letters it.
+/// Orders: 27 single-key orders (one published by a person), three under one search key, one
+/// without a key, and one whose payload is trimmed after `fraud-check` dead-letters it.
 async fn bootstrap_order_fixtures(
     photon: &Photon,
     storage: &InProcStoragePort,
@@ -531,6 +533,16 @@ async fn bootstrap_order_fixtures(
             )
             .await?;
     }
+    // One order without a key: subscription health reads the unkeyed partition, so this
+    // gives the orders handlers a checkpoint there.
+    photon
+        .publish(
+            E2E_ORDERS_TOPIC,
+            None,
+            system.clone(),
+            order(E2E_UNKEYED_ORDER, 500),
+        )
+        .await?;
     let expired_id = photon
         .publish(
             E2E_ORDERS_TOPIC,
@@ -546,6 +558,7 @@ async fn bootstrap_order_fixtures(
         if !photon.dlq_for_event(&expired_id).is_empty()
             && e2e_confirmations(E2E_EXPIRED_KEY) > 0
             && e2e_confirmations("ord-0001") > 0
+            && e2e_confirmations(E2E_UNKEYED_ORDER) > 0
         {
             break;
         }
@@ -573,7 +586,7 @@ async fn bootstrap_order_fixtures(
     fixtures.order_event_id = order_event_id;
     fixtures.order_key = order_key;
     fixtures.search_key = E2E_SEARCH_KEY.into();
-    fixtures.orders_total = (E2E_SINGLE_ORDERS + E2E_SEARCH_ORDERS) as u64;
+    fixtures.orders_total = (E2E_SINGLE_ORDERS + E2E_SEARCH_ORDERS + 1) as u64;
     fixtures.expired_event_id = expired_id;
     Ok(())
 }
