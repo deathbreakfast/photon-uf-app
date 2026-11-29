@@ -173,8 +173,9 @@ uf-product = { git = "https://github.com/deathbreakfast/unified-field-product", 
 uf-product-macros = { git = "https://github.com/deathbreakfast/unified-field-product", branch = "main" }
 uf-search-core = { git = "https://github.com/deathbreakfast/unified-field-product", branch = "main" }
 
-# Event listing and counts, personal fields, redeliver and DLQ-by-event are on the
-# deathbreakfast photon fork's main ahead of unified-field-dev. Drop this once it lands there.
+# Event listing and counts, personal fields, redeliver, DLQ-by-event, and subscription
+# health and control are on the deathbreakfast photon fork's main ahead of
+# unified-field-dev. Drop this once they land there.
 [patch."https://github.com/unified-field-dev/photon"]
 uf-photon = { git = "https://github.com/deathbreakfast/photon", branch = "main" }
 uf-photon-core = { git = "https://github.com/deathbreakfast/photon", branch = "main" }

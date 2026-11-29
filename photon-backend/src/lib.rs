@@ -96,6 +96,15 @@
 //! [`EventSummary`] rows ready for JSON serialization. Lookup helpers return `None` when
 //! the id or name is absent from the caller-provided slice.
 //!
+//! ## Subscription health
+//!
+//! [`subscription_summary_from_snapshot`] fills a [`SubscriptionSummary`] from one handler in
+//! Photon's admin snapshot, with [`aggregate_checkpoints`] folding a consumer group's shard
+//! checkpoints into one read state. [`derive_health`] names the result: Paused, Not started,
+//! Failing, Stalled (events wait and nothing was handled for [`DEFAULT_STALL_AFTER`]),
+//! Catching up, or Healthy. [`sort_worst_first`] orders a list that way, and
+//! [`waiting_text`], [`lag_words`] and [`time_words`] give the words the pages show.
+//!
 //! ## Dashboard KPIs
 //!
 //! Dashboard aggregates package registry size and recent event volume into a single
@@ -140,23 +149,29 @@ mod types;
 mod validate;
 
 pub use mapping::{
-    checkpoint_delivery_state, compute_checkpoint_lag, count_since, dashboard_stats,
-    event_detail_from_transport, event_detail_transport_expired, event_summary_from_meta,
-    event_summary_from_transport, filter_subscriptions_by_topic, find_checkpoint_head_seq,
-    find_checkpoint_seq, find_subscription_by_id, find_topic_by_name, format_delivery_preview,
-    mask_payload, mask_values, payload_fields, personal_values, published_by, sort_topics_by_name,
-    subscription_summary_from_handler, topic_summary, CheckpointRow,
+    aggregate_checkpoints, checkpoint_delivery_state, clock_words, compute_checkpoint_lag,
+    count_since, dashboard_stats, derive_health, duration_words, event_detail_from_transport,
+    event_detail_transport_expired, event_summary_from_meta, event_summary_from_transport,
+    filter_subscriptions_by_topic, find_checkpoint_head_seq, find_checkpoint_seq,
+    find_subscription_by_id, find_topic_by_name, format_delivery_preview, lag_words,
+    long_duration_words, mask_payload, mask_values, payload_fields, personal_values, published_by,
+    sort_topics_by_name, sort_worst_first, subscription_summary_from_handler,
+    subscription_summary_from_snapshot, time_words, topic_summary, waiting_text,
+    CheckpointAggregate, CheckpointRow, CheckpointState, HandlerSnapshot, HealthInputs,
+    DEFAULT_STALL_AFTER,
 };
 pub use types::{
     DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
-    EventsRange, PayloadField, PhotonIdError, PublishedBy, RevealReason, RevealRecordRow,
-    RevealedFields, SubscriptionSummary, TopicSummary, EVENTS_PAGE_SIZE, MASKED_VALUE,
-    MAX_EVENTS_PAGE,
+    EventsRange, PausedBy, PayloadField, PhotonIdError, PublishedBy, ReplayPoint,
+    ReplayPreviewSummary, RetryingEvent, RevealReason, RevealRecordRow, RevealedFields,
+    SubscriptionHealth, SubscriptionSummary, TopicSummary, WaitingEvents, EVENTS_PAGE_SIZE,
+    MASKED_VALUE, MAX_EVENTS_PAGE,
 };
 pub use validate::{
-    clamp_event_list_limit, clamp_events_page, encode_ops_path_segment, events_window,
-    normalize_events_search, photon_event_path, photon_subscription_path, photon_topic_path,
-    validate_event_id, validate_subscription_id, validate_topic_name, EventsQueryError,
+    clamp_event_list_limit, clamp_events_page, clamp_waiting_limit, confirm_name_matches,
+    encode_ops_path_segment, events_window, normalize_events_search, photon_event_path,
+    photon_subscription_path, photon_topic_path, validate_event_id, validate_replay_point,
+    validate_subscription_id, validate_topic_name, EventsQueryError, ReplayPointError,
     MAX_EVENTS_RANGE_DAYS, MAX_EVENT_LIST_LIMIT, MAX_PHOTON_ID_CHARS,
 };
 
@@ -186,6 +201,7 @@ mod tests {
             checkpoint_lag: 0,
             last_seq: None,
             last_processed_at: None,
+            ..SubscriptionSummary::default()
         }
     }
 
