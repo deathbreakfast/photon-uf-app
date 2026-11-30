@@ -19,7 +19,7 @@ test.describe("e2e.auth", () => {
     await expect(page.getByTestId("photon-dashboard")).toBeVisible({ timeout: 60_000 });
     // Authenticated with no access to any topic: the dashboard loads, and its recent
     // events and subscriptions are empty because they list only what the reader can view.
-    await expect(page.getByText("Events (24h)").first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText("Events in 24 h").first()).toBeVisible({ timeout: 60_000 });
     await expect(page.getByText("Couldn't load this section.")).toHaveCount(0);
   });
 

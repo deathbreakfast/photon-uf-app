@@ -149,23 +149,23 @@ mod types;
 mod validate;
 
 pub use mapping::{
-    aggregate_checkpoints, checkpoint_delivery_state, clock_words, compute_checkpoint_lag,
-    count_since, dashboard_stats, derive_health, duration_words, event_detail_from_transport,
-    event_detail_transport_expired, event_summary_from_meta, event_summary_from_transport,
-    filter_subscriptions_by_topic, find_checkpoint_head_seq, find_checkpoint_seq,
-    find_subscription_by_id, find_topic_by_name, format_delivery_preview, lag_words,
-    long_duration_words, mask_payload, mask_values, payload_fields, personal_values, published_by,
-    sort_topics_by_name, sort_worst_first, subscription_summary_from_handler,
-    subscription_summary_from_snapshot, time_words, topic_summary, waiting_text,
-    CheckpointAggregate, CheckpointRow, CheckpointState, HandlerSnapshot, HealthInputs,
-    DEFAULT_STALL_AFTER,
+    aggregate_checkpoints, attention_why, checkpoint_delivery_state, clock_words,
+    compute_checkpoint_lag, count_since, dashboard_stats, derive_health, duration_words,
+    event_detail_from_transport, event_detail_transport_expired, event_summary_from_meta,
+    event_summary_from_transport, filter_subscriptions_by_topic, find_checkpoint_head_seq,
+    find_checkpoint_seq, find_subscription_by_id, find_topic_by_name, format_delivery_preview,
+    lag_words, long_duration_words, mask_payload, mask_values, needs_attention, payload_fields,
+    personal_values, published_by, schema_fields, sort_topics_by_name, sort_worst_first,
+    subscription_summary_from_handler, subscription_summary_from_snapshot, time_words,
+    topic_summary, waiting_text, worst_health, CheckpointAggregate, CheckpointRow, CheckpointState,
+    HandlerSnapshot, HealthInputs, DEFAULT_STALL_AFTER,
 };
 pub use types::{
     DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
     EventsRange, PausedBy, PayloadField, PhotonIdError, PublishedBy, ReplayPoint,
     ReplayPreviewSummary, RetryingEvent, RevealReason, RevealRecordRow, RevealedFields,
-    SubscriptionHealth, SubscriptionSummary, TopicSummary, WaitingEvents, EVENTS_PAGE_SIZE,
-    MASKED_VALUE, MAX_EVENTS_PAGE,
+    SchemaField, SubscriptionHealth, SubscriptionSummary, TopicSummary, WaitingEvents,
+    EVENTS_PAGE_SIZE, MASKED_VALUE, MAX_EVENTS_PAGE,
 };
 pub use validate::{
     clamp_event_list_limit, clamp_events_page, clamp_waiting_limit, confirm_name_matches,
@@ -187,6 +187,8 @@ mod tests {
             schema_json: "{}".into(),
             event_count_24h: 0,
             subscription_count: 0,
+            worst_health: None,
+            last_event_at: None,
         }
     }
 

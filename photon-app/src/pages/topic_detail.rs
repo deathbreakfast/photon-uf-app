@@ -1,43 +1,53 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
-use orbital::components::{
-    Card, ContentContainer, SkeletonItemSize, SpacingSize, Subtitle2, Title3,
+use orbital::components::{Body1, ContentContainer, SpacingSize, Title3};
+use orbital::primitives::{
+    Badge, BadgeAppearance, BadgeColor, Breadcrumb, BreadcrumbButton, BreadcrumbDivider,
+    BreadcrumbItem, Flex, FlexAlign, FlexGap, FlexWrap, MessageBar, MessageBarIntent,
 };
-use orbital::primitives::{Flex, MessageBar, MessageBarIntent};
 
 use crate::components::{
-    server_fn_error_bar, server_fn_error_or_denied, EventsTable, EventsTableColumns,
-    EventsTableSkeleton, LinesCardSkeleton, ResourceTabs, TopicMetaCard, TopicSubscriptionsTable,
+    server_fn_error_bar, server_fn_error_or_denied, EventsBrowser, ResourceTabs, SubscribersCard,
+    TopicSchemaCard, TopicSchemaCardSkeleton, TopicSubscriptionsTable,
     TopicSubscriptionsTableSkeleton,
 };
-use crate::permissions::{denied_resource, topic_ref};
-use crate::server::{get_events, get_subscriptions, get_topic};
+use crate::pages::topics::key_words;
+use crate::permissions::topic_ref;
+use crate::server::{get_subscriptions, get_topic};
 
-/// Recent events columns: the topic is the page's, so no Topic or Key column.
-const TOPIC_EVENT_COLUMNS: EventsTableColumns = EventsTableColumns {
-    show_event_id: true,
-    show_topic: false,
-    show_key: false,
-    show_seq: true,
-    show_created: true,
-};
-
-/// Placeholder for `TopicMetaCard`: keyed-by, schema, and counts lines.
-#[component]
-fn TopicMetaSkeleton() -> impl IntoView {
-    view! {
-        <LinesCardSkeleton lines=vec![
-            ("140px", SkeletonItemSize::S16),
-            ("80%", SkeletonItemSize::S16),
-            ("200px", SkeletonItemSize::S16),
-        ] />
-    }
+/// The line under the title: "Owner: Orders · 318 events in 24 h".
+#[must_use]
+pub fn topic_caption(owner: &str, events_24h: u64) -> String {
+    let events = if events_24h == 1 {
+        "1 event".to_string()
+    } else {
+        format!("{events_24h} events")
+    };
+    format!("Owner: {owner} \u{b7} {events} in 24 h")
 }
 
-/// Detail view for a single topic: schema, subscriptions, and recent events, with an Access tab.
+/// What the topic page says when nothing arrived in the last 24 hours, naming the day of the
+/// last event when there was one.
+#[must_use]
+pub fn no_events_line(last_event_at: Option<&str>) -> String {
+    let last = last_event_at.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    last.map_or_else(
+        || "No events in the last 24 hours. Nothing has been published to this topic yet.".into(),
+        |at| {
+            format!(
+                "No events in the last 24 hours. The last one was published on {}.",
+                at.format("%b %-d")
+            )
+        },
+    )
+}
+
+/// The topic page: breadcrumb, the name with its key, owner and 24-hour count, then tabs.
+/// Overview has the schema as fields and the subscribers with their health; Events lists
+/// this topic's events with the events page's search; Access is the shared Access card.
 ///
-/// Without View on the topic, the schema and events give way to the shared denied state with
-/// Request access; the title and the subscriptions list stay.
+/// Without View on the topic, the schema gives way to the shared denied state with Request
+/// access; the title and the subscribers stay.
 #[component]
 pub fn PhotonTopicDetailPage() -> impl IntoView {
     crate::hydration::forget_server_resources();
@@ -45,80 +55,129 @@ pub fn PhotonTopicDetailPage() -> impl IntoView {
     let topic_name = move || params.get().get("topic_name").unwrap_or_default();
 
     let topic_res = Resource::new(topic_name, |name| async move { get_topic(name).await });
-    let events_res = Resource::new(topic_name, |name| async move {
-        get_events(Some(name), 20).await
-    });
     let subs_res = Resource::new(|| (), |()| async move { get_subscriptions().await });
+    let loaded = move || topic_res.get().and_then(Result::ok).flatten();
 
     view! {
         <ContentContainer data_testid="photon-topic-detail">
             <Flex vertical=true gap=SpacingSize::Size240.flex_gap()>
-                <Title3>"Topic: " {move || topic_name()}</Title3>
+                <Breadcrumb>
+                    <BreadcrumbItem>
+                        <BreadcrumbButton href="/photon/topics">"Topics"</BreadcrumbButton>
+                    </BreadcrumbItem>
+                    <BreadcrumbDivider />
+                    <BreadcrumbItem>
+                        <BreadcrumbButton current=true>{topic_name}</BreadcrumbButton>
+                    </BreadcrumbItem>
+                </Breadcrumb>
+
+                <Flex vertical=true gap=SpacingSize::Size40.flex_gap()>
+                    <Flex wrap=FlexWrap::Wrap gap=FlexGap::Medium align=FlexAlign::Center>
+                        <div data-testid="photon-topic-title">
+                            <Title3>{topic_name}</Title3>
+                        </div>
+                        <Transition fallback=|| ()>
+                            {move || loaded().and_then(|row| row.topic.keyed_by).map(|k| view! {
+                                <Badge appearance=BadgeAppearance::Tint color=BadgeColor::Informative attr:data-testid="photon-topic-key">
+                                    {key_words(Some(&k))}
+                                </Badge>
+                            })}
+                        </Transition>
+                    </Flex>
+                    <Transition fallback=|| ()>
+                        {move || loaded().map(|row| view! {
+                            <div data-testid="photon-topic-caption">
+                                <Body1>{topic_caption(&row.owner, row.topic.event_count_24h)}</Body1>
+                            </div>
+                        })}
+                    </Transition>
+                </Flex>
 
                 {move || {
-                    let resource = topic_ref(&topic_name());
+                    let name = topic_name();
+                    let resource = topic_ref(&name);
+                    let events_topic = name.clone();
                     view! {
-                        <ResourceTabs resource=resource>
+                        <ResourceTabs
+                            resource=resource
+                            events=std::sync::Arc::new(move || view! {
+                                <EventsBrowser topic=events_topic.clone() />
+                            }.into_any())
+                        >
                             <Flex vertical=true gap=SpacingSize::Size240.flex_gap()>
-                                <Suspense fallback=move || view! { <TopicMetaSkeleton /> }>
+                                <Suspense fallback=move || view! { <TopicSchemaCardSkeleton /> }>
                                     {move || match topic_res.get() {
-                                        Some(Ok(Some(t))) => view! {
-                                            <TopicMetaCard topic=t />
-                                        }.into_any(),
+                                        Some(Ok(Some(row))) => {
+                                            let quiet = (row.topic.event_count_24h == 0).then(|| {
+                                                no_events_line(row.topic.last_event_at.as_deref())
+                                            });
+                                            view! {
+                                                {quiet.map(|line| view! {
+                                                    <MessageBar intent=MessageBarIntent::Info attr:data-testid="photon-topic-no-events">
+                                                        {line}
+                                                    </MessageBar>
+                                                })}
+                                                <TopicSchemaCard schema_json=row.topic.schema_json />
+                                            }.into_any()
+                                        }
                                         Some(Ok(None)) => view! { <MessageBar intent=MessageBarIntent::Warning>"Topic not found"</MessageBar> }.into_any(),
                                         Some(Err(e)) => server_fn_error_or_denied(&e, "see this topic's schema and events"),
-                                        None => view! { <TopicMetaSkeleton /> }.into_any(),
+                                        None => view! { <TopicSchemaCardSkeleton /> }.into_any(),
                                     }}
                                 </Suspense>
 
-                                <Flex vertical=true gap=SpacingSize::Size160.flex_gap()>
-                                    <Subtitle2>"Subscriptions for this topic"</Subtitle2>
+                                <SubscribersCard>
                                     <Suspense fallback=move || view! { <TopicSubscriptionsTableSkeleton /> }>
-                                        {move || {
-                                            let name = topic_name();
-                                            match subs_res.get() {
-                                                Some(Ok(subs)) => {
-                                                    let filtered: Vec<_> = subs
-                                                        .iter()
+                                        {
+                                            let name = name.clone();
+                                            move || match subs_res.get() {
+                                                Some(Ok(rows)) => {
+                                                    let rows: Vec<_> = rows
+                                                        .into_iter()
                                                         .filter(|row| row.sub.topic_name == name)
-                                                        .map(|row| row.sub.clone())
                                                         .collect();
-                                                    view! {
-                                                        <TopicSubscriptionsTable subs=filtered />
-                                                    }.into_any()
+                                                    view! { <TopicSubscriptionsTable rows=rows /> }.into_any()
                                                 }
-                                                _ => view! { <TopicSubscriptionsTableSkeleton /> }.into_any(),
-                                            }
-                                        }}
-                                    </Suspense>
-                                </Flex>
-
-                                <Flex vertical=true gap=SpacingSize::Size160.flex_gap()>
-                                    <Subtitle2>"Recent events"</Subtitle2>
-                                    <Suspense fallback=move || view! { <Card><EventsTableSkeleton columns=TOPIC_EVENT_COLUMNS /></Card> }>
-                                        {move || {
-                                            match events_res.get() {
-                                                Some(Ok(events)) => view! {
-                                                    <Card>
-                                                        <EventsTable
-                                                            events=events
-                                                            columns=TOPIC_EVENT_COLUMNS
-                                                        />
-                                                    </Card>
-                                                }.into_any(),
-                                                // The schema card above already shows the denied state.
-                                                Some(Err(e)) if denied_resource(&e.to_string()).is_some() => ().into_any(),
                                                 Some(Err(e)) => server_fn_error_bar(&e),
-                                                None => view! { <Card><EventsTableSkeleton columns=TOPIC_EVENT_COLUMNS /></Card> }.into_any(),
+                                                None => view! { <TopicSubscriptionsTableSkeleton /> }.into_any(),
                                             }
-                                        }}
+                                        }
                                     </Suspense>
-                                </Flex>
+                                </SubscribersCard>
                             </Flex>
                         </ResourceTabs>
                     }
                 }}
             </Flex>
         </ContentContainer>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_names_the_owner_and_the_count() {
+        assert_eq!(
+            topic_caption("Orders", 318),
+            "Owner: Orders \u{b7} 318 events in 24 h"
+        );
+        assert_eq!(
+            topic_caption("Orders", 1),
+            "Owner: Orders \u{b7} 1 event in 24 h"
+        );
+    }
+
+    #[test]
+    fn no_events_line_names_the_last_day_when_known() {
+        assert_eq!(
+            no_events_line(Some("2026-10-20T08:00:00+00:00")),
+            "No events in the last 24 hours. The last one was published on Oct 20."
+        );
+        assert_eq!(
+            no_events_line(None),
+            "No events in the last 24 hours. Nothing has been published to this topic yet."
+        );
     }
 }

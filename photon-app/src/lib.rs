@@ -91,7 +91,8 @@
 //!
 //! ## Browse topics
 //!
-//! Topic pages list registry schemas and per-topic subscription counts. [`PhotonTopicsIndexPage`]
+//! Topic pages list registry schemas, per-topic counts, owners and the worst health among each
+//! topic's subscribers. [`PhotonTopicsIndexPage`]
 //! loads [`get_topics`] for the index; [`PhotonTopicDetailPage`] calls [`get_topic`] and
 //! filtered subscriptions and events for one topic name. Open these routes when operators
 //! need schema JSON or a single-topic drill-down.
@@ -108,8 +109,8 @@
 //! assert_eq!(topics.first().map(|t| t.topic.topic_name.as_str()), Some("orders"));
 //! assert_eq!(topics.first().map(|t| t.access.as_str()), Some("Can view"));
 //!
-//! let detail = get_topic("orders".into()).await?;
-//! assert_eq!(detail.topic_name, "orders");
+//! let detail = get_topic("orders".into()).await?.expect("orders is registered");
+//! assert_eq!(detail.topic.topic_name, "orders");
 //! ```
 //!
 //! On success the index returns sorted [`TopicRow`]s (topics the reader holds nothing on carry

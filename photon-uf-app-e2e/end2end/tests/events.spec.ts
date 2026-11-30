@@ -57,7 +57,7 @@ test.describe("e2e.events.client_nav", () => {
     const getEvents = page.waitForRequest((req) => /get_events/i.test(req.url()), {
       timeout: 20_000,
     });
-    await page.getByTestId("photon-dashboard").getByRole("button", { name: /View All/ }).first().click();
+    await page.getByTestId("photon-dashboard").getByRole("button", { name: "All events" }).click();
     await expect(page).toHaveURL(/\/photon\/events$/);
     await getEvents;
     await expect(page.getByTestId("photon-events")).toBeVisible({ timeout: 60_000 });
@@ -65,7 +65,8 @@ test.describe("e2e.events.client_nav", () => {
 
   test("e2e.events.client_nav_subscription_fetches_events", async ({ page }) => {
     const seeded = await openDashboard(page);
-    const href = `/photon/subscriptions/${encodeURIComponent(seeded.fixtures.subscription_id)}`;
+    // Needs attention links the stalled fixture (healthy ones aren't on the dashboard).
+    const href = `/photon/subscriptions/${encodeURIComponent(seeded.fixtures.stalled_subscription_id)}`;
     const getEvents = page.waitForRequest((req) => /get_waiting_events/i.test(req.url()), {
       timeout: 20_000,
     });

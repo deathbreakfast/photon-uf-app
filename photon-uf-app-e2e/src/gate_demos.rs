@@ -16,6 +16,8 @@ pub const E2E_OUTSIDER_USER: &str = "user:outsider";
 pub const E2E_UNVERIFIED_USER: &str = "user:unverified";
 #[cfg(feature = "ssr")]
 pub const E2E_VIEWER_USER: &str = "user:viewer";
+#[cfg(feature = "ssr")]
+pub const E2E_OPS_VIEWER_USER: &str = "user:ops_viewer";
 
 /// Session kinds for Playwright seed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub enum E2eAuthKind {
     Unverified,
     /// Verified user with Can view on the fixture topic and subscription only.
     Viewer,
+    /// Verified user with Can view on the healthy ops topic and its handler only.
+    OpsViewer,
 }
 
 impl E2eAuthKind {
@@ -40,6 +44,7 @@ impl E2eAuthKind {
             Self::Outsider => "outsider",
             Self::Unverified => "unverified",
             Self::Viewer => "viewer",
+            Self::OpsViewer => "ops_viewer",
         }
     }
 
@@ -49,6 +54,7 @@ impl E2eAuthKind {
             "outsider" => Self::Outsider,
             "unverified" | "authenticated_unverified" => Self::Unverified,
             "viewer" => Self::Viewer,
+            "ops_viewer" => Self::OpsViewer,
             _ => Self::Anonymous,
         }
     }
@@ -61,6 +67,7 @@ impl E2eAuthKind {
             Self::Outsider => Some(E2E_OUTSIDER_USER),
             Self::Unverified => Some(E2E_UNVERIFIED_USER),
             Self::Viewer => Some(E2E_VIEWER_USER),
+            Self::OpsViewer => Some(E2E_OPS_VIEWER_USER),
         }
     }
 
@@ -95,6 +102,14 @@ impl E2eAuthKind {
                 user_id: "viewer".into(),
                 email: Some("viewer@example.com".into()),
                 display_name: Some("Viewer".into()),
+                avatar_url: None,
+                roles: vec!["user".into()],
+                email_verified: true,
+            }),
+            Self::OpsViewer => AuthSession::Authenticated(AuthenticatedUser {
+                user_id: "ops_viewer".into(),
+                email: Some("ops_viewer@example.com".into()),
+                display_name: Some("Ops viewer".into()),
                 avatar_url: None,
                 roles: vec!["user".into()],
                 email_verified: true,

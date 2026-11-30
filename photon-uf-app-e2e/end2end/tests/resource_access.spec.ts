@@ -13,14 +13,16 @@ const eventPath = (id: string) => `/photon/events/${encodeURIComponent(id)}`;
 const byTestId = (page: Page, id: string) =>
   page.locator(`[data-testid="${id}"]:not(style)`);
 
+const topicRow = (page: Page, name: string) =>
+  page.getByTestId("photon-topics-table").locator("tr", { has: page.getByTestId(`topic-${name}`) });
+
 test.describe("e2e.access", () => {
   test("e2e.access.admin_owns_every_resource", async ({ page }) => {
     const seeded = await seedAuth(page, "admin");
     await open(page, "/photon/topics");
-    const topic = page.getByTestId(`topic-${seeded.fixtures.topic_name}`);
-    await expect(topic.getByTestId("photon-your-access")).toHaveText("Owner", {
-      timeout: 60_000,
-    });
+    const topic = topicRow(page, seeded.fixtures.topic_name);
+    await expect(topic.getByText("Not keyed")).toBeVisible({ timeout: 60_000 });
+    await expect(byTestId(page, "photon-topic-no-access")).toHaveCount(0);
 
     // Every subscription row shows its health, not "No access".
     await open(page, "/photon/subscriptions");
@@ -54,13 +56,12 @@ test.describe("e2e.access", () => {
   test("e2e.access.viewer_inspects_events", async ({ page }) => {
     const seeded = await seedAuth(page, "viewer");
     await open(page, "/photon/topics");
-    const topic = page.getByTestId(`topic-${seeded.fixtures.topic_name}`);
-    await expect(topic.getByTestId("photon-your-access")).toHaveText("Can view", {
-      timeout: 60_000,
-    });
+    const topic = topicRow(page, seeded.fixtures.topic_name);
+    await expect(topic.getByText("Not keyed")).toBeVisible({ timeout: 60_000 });
+    await expect(topic.locator('[data-testid="photon-topic-no-access"]:not(style)')).toHaveCount(0);
 
     await open(page, topicPath(seeded.fixtures.topic_name));
-    await expect(page.getByText("Events (24h):").first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("photon-topic-schema")).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("access-denied")).toHaveCount(0);
 
     await open(page, eventPath(seeded.fixtures.event_id));
@@ -77,11 +78,12 @@ test.describe("e2e.access", () => {
   test("e2e.access.outsider_denied_inspect", async ({ page }) => {
     const seeded = await seedAuth(page, "outsider");
     await open(page, "/photon/topics");
-    const topic = page.getByTestId(`topic-${seeded.fixtures.topic_name}`);
-    await expect(topic.getByTestId("photon-your-access")).toHaveText("No access", {
-      timeout: 60_000,
-    });
-    await expect(topic.getByText("Schema:")).toHaveCount(0);
+    const topic = topicRow(page, seeded.fixtures.topic_name);
+    await expect(topic.locator('[data-testid="photon-topic-no-access"]:not(style)')).toHaveText(
+      "No access",
+      { timeout: 60_000 },
+    );
+    await expect(topic.getByText("Not keyed")).toHaveCount(0);
 
     await open(page, topicPath(seeded.fixtures.topic_name));
     const denied = page.getByTestId("access-denied");
@@ -90,7 +92,7 @@ test.describe("e2e.access", () => {
     await expect(page.getByTestId("access-denied-message")).toContainText(
       `You need View on ${seeded.fixtures.topic_name}`,
     );
-    await expect(page.getByText("Events (24h):")).toHaveCount(0);
+    await expect(page.getByTestId("photon-topic-schema")).toHaveCount(0);
 
     await open(page, subPath(seeded.fixtures.subscription_id));
     await expect(page.getByTestId("access-denied").first()).toBeVisible({ timeout: 60_000 });

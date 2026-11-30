@@ -1,40 +1,149 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 use leptos_router::NavigateOptions;
-use orbital::components::{Card, ContentContainer, SpacingSize, Subtitle2, Title3};
-use orbital::primitives::{Button, ButtonAppearance, Flex, Space};
+use orbital::components::{
+    Card, CardContent, CardHeader, CardHeaderAction, ContentContainer, EmptyState, SpacingSize,
+    Subtitle2, Title3,
+};
+use orbital::primitives::{
+    Button, ButtonAppearance, ButtonSize, Flex, Link, Table, TableBody, TableCell, TableHeader,
+    TableHeaderCell, TableRow,
+};
 
 use crate::components::{
-    server_fn_error_bar, server_fn_error_bar_with_prefix, ActiveSubscriptionsTable,
-    ActiveSubscriptionsTableSkeleton, EventsTable, EventsTableColumns, EventsTableSkeleton,
-    PhotonStatsGrid, StatsGridSkeleton,
+    needs_attention_rows, server_fn_error_bar, server_fn_error_bar_with_prefix,
+    NeedsAttentionTable, NeedsAttentionTableSkeleton, PhotonStatsGrid, StatsGridSkeleton,
+    TableSkeleton,
 };
-use crate::server::{get_dashboard_stats, get_recent_events, get_subscriptions, SubscriptionRow};
+use crate::server::{get_dashboard_stats, get_recent_events, get_subscriptions, EventSummary};
 
-/// Recent Events columns: topic links to the event, so no Event ID column.
-const RECENT_EVENT_COLUMNS: EventsTableColumns = EventsTableColumns {
-    show_event_id: false,
-    show_topic: true,
-    show_key: true,
-    show_seq: true,
-    show_created: true,
-};
+/// Rows the Recent events card shows.
+const RECENT_EVENTS: u32 = 5;
 
-/// Photon dashboard: aggregate stats, recent events, and active subscriptions at a glance.
+/// Event, Topic, Key and Published for the newest events.
+#[component]
+fn RecentEventsTable(
+    /// Newest first.
+    events: Vec<EventSummary>,
+) -> impl IntoView {
+    if events.is_empty() {
+        return view! { <EmptyState message="No events yet" /> }.into_any();
+    }
+    let (style_sheet, class_names) = turf::inline_style_sheet_values! {
+        .Table { width: 100%; }
+    };
+    let now = chrono::Utc::now();
+    let body = events
+        .into_iter()
+        .map(|e| {
+            let href = photon_backend::photon_event_path(&e.event_id);
+            let topic_href = photon_backend::photon_topic_path(&e.topic_name);
+            let published = photon_backend::time_words(Some(&e.created_at), now);
+            view! {
+                <TableRow attr:data-testid="photon-recent-event-row">
+                    <TableCell><Link href=href>{e.event_id}</Link></TableCell>
+                    <TableCell><Link href=topic_href>{e.topic_name}</Link></TableCell>
+                    <TableCell>{e.topic_key.unwrap_or_else(|| "-".into())}</TableCell>
+                    <TableCell>{published}</TableCell>
+                </TableRow>
+            }
+        })
+        .collect_view();
+    view! {
+        <style>{style_sheet}</style>
+        <Table class=class_names.table>
+            <TableHeader>
+                <TableRow>
+                    <TableHeaderCell>"Event"</TableHeaderCell>
+                    <TableHeaderCell>"Topic"</TableHeaderCell>
+                    <TableHeaderCell>"Key"</TableHeaderCell>
+                    <TableHeaderCell>"Published"</TableHeaderCell>
+                </TableRow>
+            </TableHeader>
+            <TableBody>{body}</TableBody>
+        </Table>
+    }
+    .into_any()
+}
+
+#[component]
+fn RecentEventsSkeleton() -> impl IntoView {
+    view! {
+        <TableSkeleton
+            columns=vec![("Event", "96px"), ("Topic", "120px"), ("Key", "96px"), ("Published", "96px")]
+            rows=RECENT_EVENTS as usize
+        />
+    }
+}
+
+/// A card with a heading, a button to the full list, and its content. The heading and the
+/// button render at once; only `children` waits for data.
+#[component]
+fn DashboardCard(
+    /// Card heading.
+    title: &'static str,
+    /// Button text.
+    action: &'static str,
+    /// Where the button goes.
+    href: &'static str,
+    /// `data-testid` on the card.
+    testid: &'static str,
+    children: Children,
+) -> impl IntoView {
+    let navigate = use_navigate();
+    view! {
+        <div data-testid=testid>
+            <Card>
+                <CardHeader>
+                    <Subtitle2>{title}</Subtitle2>
+                    <CardHeaderAction slot>
+                        <Button
+                            appearance=ButtonAppearance::Subtle
+                            size=ButtonSize::Small
+                            on_click=Callback::new(move |_| navigate(href, NavigateOptions::default()))
+                        >
+                            {action}
+                        </Button>
+                    </CardHeaderAction>
+                </CardHeader>
+                <CardContent>{children()}</CardContent>
+            </Card>
+        </div>
+    }
+}
+
+/// Photon dashboard: what needs attention first, then the counts and the newest events.
 #[component]
 pub fn PhotonDashboardPage() -> impl IntoView {
     crate::hydration::forget_server_resources();
-    let navigate = use_navigate();
-    let nav_events = navigate.clone();
-    let nav_subs = navigate.clone();
     let stats_res = Resource::new(|| (), |()| async move { get_dashboard_stats().await });
-    let events_res = Resource::new(|| (), |()| async move { get_recent_events(10).await });
+    let events_res = Resource::new(
+        || (),
+        |()| async move { get_recent_events(RECENT_EVENTS).await },
+    );
     let subs_res = Resource::new(|| (), |()| async move { get_subscriptions().await });
 
     view! {
         <ContentContainer data_testid="photon-dashboard">
             <Flex vertical=true gap=SpacingSize::Size240.flex_gap()>
-                <Title3>"Photon Dashboard"</Title3>
+                <Title3>"Photon"</Title3>
+
+                <DashboardCard
+                    title="Needs attention"
+                    action="All subscriptions"
+                    href=crate::paths::SUBSCRIPTIONS
+                    testid="photon-needs-attention"
+                >
+                    <Suspense fallback=move || view! { <NeedsAttentionTableSkeleton /> }>
+                        {move || match subs_res.get() {
+                            Some(Ok(rows)) => view! {
+                                <NeedsAttentionTable rows=needs_attention_rows(rows) />
+                            }.into_any(),
+                            Some(Err(e)) => server_fn_error_bar(&e),
+                            None => view! { <NeedsAttentionTableSkeleton /> }.into_any(),
+                        }}
+                    </Suspense>
+                </DashboardCard>
 
                 <Suspense fallback=move || view! { <StatsGridSkeleton /> }>
                     {move || match stats_res.get() {
@@ -46,62 +155,22 @@ pub fn PhotonDashboardPage() -> impl IntoView {
                     }}
                 </Suspense>
 
-                <Flex vertical=true gap=SpacingSize::Size160.flex_gap()>
-                    <Space>
-                        <Subtitle2>"Recent Events"</Subtitle2>
-                        <Button
-                            appearance=ButtonAppearance::Subtle
-                            on_click=Callback::new(move |_| nav_events(crate::paths::EVENTS, NavigateOptions::default()))
-                        >
-                            "View All \u{2192}"
-                        </Button>
-                    </Space>
-                    <Suspense fallback=move || view! { <Card><EventsTableSkeleton columns=RECENT_EVENT_COLUMNS /></Card> }>
+                <DashboardCard
+                    title="Recent events"
+                    action="All events"
+                    href=crate::paths::EVENTS
+                    testid="photon-recent-events"
+                >
+                    <Suspense fallback=move || view! { <RecentEventsSkeleton /> }>
                         {move || match events_res.get() {
                             Some(Ok(events)) => view! {
-                                <Card>
-                                    <EventsTable
-                                        events=events
-                                        columns=RECENT_EVENT_COLUMNS
-                                    />
-                                </Card>
+                                <RecentEventsTable events=events />
                             }.into_any(),
                             Some(Err(e)) => server_fn_error_bar(&e),
-                            None => view! { <Card><EventsTableSkeleton columns=RECENT_EVENT_COLUMNS /></Card> }.into_any(),
+                            None => view! { <RecentEventsSkeleton /> }.into_any(),
                         }}
                     </Suspense>
-                </Flex>
-
-                <Flex vertical=true gap=SpacingSize::Size160.flex_gap()>
-                    <Space>
-                        <Subtitle2>"Active Subscriptions"</Subtitle2>
-                        <Button
-                            appearance=ButtonAppearance::Subtle
-                            on_click=Callback::new(move |_| nav_subs(crate::paths::SUBSCRIPTIONS, NavigateOptions::default()))
-                        >
-                            "View All \u{2192}"
-                        </Button>
-                    </Space>
-                    <Suspense fallback=move || view! { <Card><ActiveSubscriptionsTableSkeleton /></Card> }>
-                        {move || match subs_res.get() {
-                            Some(Ok(rows)) => {
-                                // Only subscriptions the reader can see; the list page shows the rest.
-                                let subs: Vec<_> = rows
-                                    .into_iter()
-                                    .filter(SubscriptionRow::has_access)
-                                    .map(|row| row.sub)
-                                    .collect();
-                                view! {
-                                    <Card>
-                                        <ActiveSubscriptionsTable subs=subs />
-                                    </Card>
-                                }.into_any()
-                            }
-                            Some(Err(e)) => server_fn_error_bar(&e),
-                            None => view! { <Card><ActiveSubscriptionsTableSkeleton /></Card> }.into_any(),
-                        }}
-                    </Suspense>
-                </Flex>
+                </DashboardCard>
             </Flex>
         </ContentContainer>
     }

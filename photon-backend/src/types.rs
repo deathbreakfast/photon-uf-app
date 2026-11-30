@@ -16,6 +16,25 @@ pub struct TopicSummary {
     pub event_count_24h: u64,
     /// Number of subscriptions currently registered against this topic.
     pub subscription_count: u32,
+    /// The worst health among the topic's subscriptions; `None` when it has none.
+    pub worst_health: Option<SubscriptionHealth>,
+    /// RFC 3339 time of the newest event, filled only when none arrived in the last 24 hours.
+    pub last_event_at: Option<String>,
+}
+
+/// One payload field of a topic's schema, as the topic page's Schema card lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaField {
+    /// Serialized field name.
+    pub name: String,
+    /// The type in words ("Text", "Whole number"…); `None` when the schema doesn't say.
+    pub type_words: Option<String>,
+    /// Whether the field is required; `None` when the schema has no `required` list.
+    pub required: Option<bool>,
+    /// Marked `"x-personal": true` (`#[photon(personal)]`).
+    pub personal: bool,
+    /// The property's `description`.
+    pub note: Option<String>,
 }
 
 /// How a subscription is doing, in the words the subscriptions list and page show.
@@ -234,6 +253,8 @@ pub struct DashboardStats {
     pub subscription_count: u32,
     /// Number of events published across all topics in the last 24 hours.
     pub event_count_24h: u64,
+    /// Subscriptions that are Failing or Stalled.
+    pub need_attention: u32,
 }
 
 /// Full detail record for a single event: metadata, masked payload and delivery rows.

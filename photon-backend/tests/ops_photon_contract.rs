@@ -219,6 +219,16 @@ async fn on_ops_contract(actor: Box<dyn Actor>, event: OpsContractEvent) -> phot
     Ok(())
 }
 
+/// Topic with [`BULK_EVENTS`] events and no subscriber, published at boot.
+const BULK_TOPIC: &str = "test.photon.ops.bulk";
+/// More than the old 100-row list, so a count that stops there shows.
+const BULK_EVENTS: u32 = 120;
+
+#[topic(name = "test.photon.ops.bulk")]
+pub struct OpsBulkEvent {
+    pub n: u32,
+}
+
 const CONTROL_TOPIC: &str = "test.photon.ops.control";
 
 #[topic(name = "test.photon.ops.control")]
@@ -269,6 +279,10 @@ async fn shared_photon() -> Arc<Photon> {
 
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
+                // First, so they are the oldest and the recent-events tests see the rest.
+                for n in 0..BULK_EVENTS {
+                    OpsBulkEvent { n }.publish().await.expect("publish bulk");
+                }
                 OpsContractEvent { value: 42 }
                     .publish()
                     .await
@@ -327,6 +341,48 @@ async fn integ_dashboard_seeded_happy() {
         stats.event_count_24h >= 1,
         "published event must count in 24h window, got {}",
         stats.event_count_24h
+    );
+}
+
+#[tokio::test]
+async fn integ_counts_pass_the_list_cap_and_topics_carry_worst_health() {
+    let photon = shared_photon().await;
+    order_fixtures().await;
+    let stats = load_dashboard_stats(&photon).await.expect("dashboard");
+    assert!(
+        stats.event_count_24h >= u64::from(BULK_EVENTS),
+        "24h count must not stop at the list cap, got {}",
+        stats.event_count_24h
+    );
+
+    let topics = load_topics(&photon).await.expect("topics");
+    let bulk = topics
+        .iter()
+        .find(|t| t.topic_name == BULK_TOPIC)
+        .expect("bulk topic");
+    assert_eq!(bulk.event_count_24h, u64::from(BULK_EVENTS));
+    assert_eq!(bulk.worst_health, None, "no subscribers, no health");
+    assert_eq!(
+        bulk.last_event_at, None,
+        "only filled when the day had none"
+    );
+
+    // warehouse is paused and fraud dead-letters every order: Paused or worse.
+    let orders = topics
+        .iter()
+        .find(|t| t.topic_name == ORDERS_TOPIC)
+        .expect("orders topic");
+    assert_eq!(orders.keyed_by.as_deref(), Some("order_id"));
+    assert!(
+        orders
+            .worst_health
+            .is_some_and(|h| h <= SubscriptionHealth::Paused),
+        "orders worst health: {:?}",
+        orders.worst_health
+    );
+    assert!(
+        stats.need_attention
+            <= u32::try_from(list_subscriptions(&photon).await.expect("subs").len()).unwrap()
     );
 }
 

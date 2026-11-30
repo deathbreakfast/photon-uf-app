@@ -9,7 +9,7 @@ use crate::gate_demos::{write_e2e_auth_kind, E2eAuthKind};
 
 #[derive(Debug, Deserialize)]
 pub struct SeedRequest {
-    /// `anonymous` | `admin` | `outsider` | `unverified` | `viewer`
+    /// `anonymous` | `admin` | `outsider` | `unverified` | `viewer` | `ops_viewer`
     #[serde(default = "default_auth")]
     pub auth: String,
 }
@@ -45,6 +45,9 @@ pub async fn seed_data(
             "stalled_subscription_id": fixtures.stalled_subscription_id,
             "failing_subscription_id": fixtures.failing_subscription_id,
             "backlog_subscription_id": fixtures.backlog_subscription_id,
+            "bulk_topic": fixtures.bulk_topic,
+            "bulk_total": fixtures.bulk_total,
+            "quiet_topic": fixtures.quiet_topic,
         }
     })))
 }

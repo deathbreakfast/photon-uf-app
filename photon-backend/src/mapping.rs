@@ -4,7 +4,8 @@ use chrono::{DateTime, Utc};
 
 use crate::types::{
     DashboardStats, DeliveryState, EventDetail, EventSummary, PausedBy, PayloadField, PublishedBy,
-    RetryingEvent, SubscriptionHealth, SubscriptionSummary, TopicSummary, MASKED_VALUE,
+    RetryingEvent, SchemaField, SubscriptionHealth, SubscriptionSummary, TopicSummary,
+    MASKED_VALUE,
 };
 
 /// How long events may wait with nothing handled before a subscription reads as Stalled.
@@ -60,6 +61,7 @@ pub const fn dashboard_stats(
         topic_count,
         subscription_count,
         event_count_24h,
+        need_attention: 0,
     }
 }
 
@@ -362,6 +364,8 @@ pub fn topic_summary(
         schema_json: schema_json.into(),
         event_count_24h,
         subscription_count,
+        worst_health: None,
+        last_event_at: None,
     }
 }
 
@@ -726,6 +730,215 @@ pub fn clock_words(at: &str, now: DateTime<Utc>) -> String {
         at.format("%H:%M").to_string()
     } else {
         at.format("%b %-d, %H:%M").to_string()
+    }
+}
+
+/// Whether a subscription belongs on the dashboard's Needs attention card (Failing or Stalled).
+#[must_use]
+pub const fn needs_attention(health: SubscriptionHealth) -> bool {
+    matches!(
+        health,
+        SubscriptionHealth::Failing | SubscriptionHealth::Stalled
+    )
+}
+
+/// The worst health among `topic_name`'s subscriptions; `None` when it has none.
+#[must_use]
+pub fn worst_health(subs: &[SubscriptionSummary], topic_name: &str) -> Option<SubscriptionHealth> {
+    subs.iter()
+        .filter(|s| s.topic_name == topic_name)
+        .map(|s| s.health)
+        .min()
+}
+
+/// The Why column on Needs attention: "12 waiting · 5 failed in 24 h" for a failing
+/// subscription, "41 waiting · nothing handled since 07:36" for a stalled one.
+#[must_use]
+pub fn attention_why(sub: &SubscriptionSummary, now: DateTime<Utc>) -> String {
+    let waiting = format!("{} waiting", sub.waiting.max(0));
+    if sub.health == SubscriptionHealth::Failing {
+        return format!("{waiting} · {} failed in 24 h", sub.failures_24h);
+    }
+    sub.last_handled_at.as_deref().map_or_else(
+        || format!("{waiting} · nothing handled yet"),
+        |at| format!("{waiting} · nothing handled since {}", clock_words(at, now)),
+    )
+}
+
+/// A topic schema's properties as rows, by field name.
+///
+/// Types read in words from `type` (and `format` on strings); an unknown type prints as
+/// written. A schema that isn't a JSON object with `properties` has no rows.
+#[must_use]
+pub fn schema_fields(schema_json: &str) -> Vec<SchemaField> {
+    let Ok(schema) = serde_json::from_str::<serde_json::Value>(schema_json) else {
+        return Vec::new();
+    };
+    let Some(properties) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return Vec::new();
+    };
+    let required: Option<Vec<&str>> = schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|r| r.iter().filter_map(serde_json::Value::as_str).collect());
+    properties
+        .iter()
+        .map(|(name, prop)| SchemaField {
+            name: name.clone(),
+            type_words: schema_type_words(prop),
+            required: required.as_ref().map(|r| r.contains(&name.as_str())),
+            personal: prop
+                .get("x-personal")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            note: prop
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+        })
+        .collect()
+}
+
+fn schema_type_words(prop: &serde_json::Value) -> Option<String> {
+    let format = prop.get("format").and_then(serde_json::Value::as_str);
+    let words = |ty: &str| -> String {
+        match (ty, format) {
+            ("string", Some("date-time")) => "Date and time".into(),
+            ("string", Some("date")) => "Date".into(),
+            ("string", _) => "Text".into(),
+            ("integer", _) => "Whole number".into(),
+            ("number", _) => "Number".into(),
+            ("boolean", _) => "Yes or no".into(),
+            ("array", _) => "List".into(),
+            ("object", _) => "Object".into(),
+            (other, _) => other.to_string(),
+        }
+    };
+    match prop.get("type")? {
+        serde_json::Value::String(ty) => Some(words(ty)),
+        serde_json::Value::Array(types) => {
+            let named: Vec<String> = types
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|t| *t != "null")
+                .map(words)
+                .collect();
+            (!named.is_empty()).then(|| named.join(" or "))
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod topic_tests {
+    use super::*;
+
+    fn sub(topic: &str, health: SubscriptionHealth) -> SubscriptionSummary {
+        SubscriptionSummary {
+            topic_name: topic.into(),
+            health,
+            ..SubscriptionSummary::default()
+        }
+    }
+
+    #[test]
+    fn schema_fields_reads_types_required_personal_and_notes() {
+        let schema = r#"{"type":"object","required":["order_id","items"],"properties":{
+            "order_id":{"type":"string","description":"The key."},
+            "customer_email":{"type":"string","x-personal":true},
+            "items":{"type":"integer"},
+            "price":{"type":"number"},
+            "paid":{"type":"boolean"},
+            "lines":{"type":"array"},
+            "meta":{"type":"object"},
+            "placed_at":{"type":"string","format":"date-time"},
+            "day":{"type":"string","format":"date"},
+            "blob":{"type":"binary"},
+            "note":{"type":["string","null"]},
+            "loose":{}
+        }}"#;
+        let fields = schema_fields(schema);
+        let get = |n: &str| fields.iter().find(|f| f.name == n).unwrap();
+        assert_eq!(get("order_id").type_words.as_deref(), Some("Text"));
+        assert_eq!(get("order_id").required, Some(true));
+        assert_eq!(get("order_id").note.as_deref(), Some("The key."));
+        assert!(get("customer_email").personal);
+        assert_eq!(get("customer_email").required, Some(false));
+        assert!(!get("order_id").personal);
+        assert_eq!(get("items").type_words.as_deref(), Some("Whole number"));
+        assert_eq!(get("price").type_words.as_deref(), Some("Number"));
+        assert_eq!(get("paid").type_words.as_deref(), Some("Yes or no"));
+        assert_eq!(get("lines").type_words.as_deref(), Some("List"));
+        assert_eq!(get("meta").type_words.as_deref(), Some("Object"));
+        assert_eq!(
+            get("placed_at").type_words.as_deref(),
+            Some("Date and time")
+        );
+        assert_eq!(get("day").type_words.as_deref(), Some("Date"));
+        assert_eq!(get("blob").type_words.as_deref(), Some("binary"));
+        assert_eq!(get("note").type_words.as_deref(), Some("Text"));
+        assert_eq!(get("loose").type_words, None);
+    }
+
+    #[test]
+    fn schema_fields_without_required_list_or_properties() {
+        let fields = schema_fields(r#"{"type":"object","properties":{"user_id":{}}}"#);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].required, None);
+        assert_eq!(schema_fields("{}"), Vec::new());
+        assert_eq!(schema_fields("not json"), Vec::new());
+    }
+
+    #[test]
+    fn worst_health_picks_the_worst_on_the_topic() {
+        let subs = vec![
+            sub("orders", SubscriptionHealth::Healthy),
+            sub("orders", SubscriptionHealth::Stalled),
+            sub("other", SubscriptionHealth::Failing),
+        ];
+        assert_eq!(
+            worst_health(&subs, "orders"),
+            Some(SubscriptionHealth::Stalled)
+        );
+        assert_eq!(worst_health(&subs, "none"), None);
+    }
+
+    #[test]
+    fn needs_attention_is_failing_or_stalled_only() {
+        let hits: Vec<_> = SubscriptionHealth::ALL
+            .into_iter()
+            .filter(|h| needs_attention(*h))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![SubscriptionHealth::Failing, SubscriptionHealth::Stalled]
+        );
+    }
+
+    #[test]
+    fn attention_why_says_failures_or_last_handled() {
+        let now = DateTime::parse_from_rfc3339("2026-11-28T08:20:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut failing = sub("t", SubscriptionHealth::Failing);
+        failing.waiting = 12;
+        failing.failures_24h = 5;
+        assert_eq!(
+            attention_why(&failing, now),
+            "12 waiting · 5 failed in 24 h"
+        );
+        let mut stalled = sub("t", SubscriptionHealth::Stalled);
+        stalled.waiting = 41;
+        stalled.last_handled_at = Some("2026-11-28T07:36:00Z".into());
+        assert_eq!(
+            attention_why(&stalled, now),
+            "41 waiting · nothing handled since 07:36"
+        );
+        stalled.last_handled_at = None;
+        assert_eq!(
+            attention_why(&stalled, now),
+            "41 waiting · nothing handled yet"
+        );
     }
 }
 

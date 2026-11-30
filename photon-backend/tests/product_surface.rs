@@ -216,7 +216,7 @@ fn ops_reads_drop_resource_gate_sad_path() {
     let get_topic = server_fn_body(&server, "get_topic");
     let gate = get_topic.find("require_topic(").expect("get_topic gate");
     let found = get_topic
-        .rfind("Ok(Some(topic))")
+        .rfind("Ok(Some(TopicRow")
         .expect("get_topic return");
     assert!(
         gate < found,
@@ -360,7 +360,7 @@ fn detail_pages_testid_and_bindings_happy_path() {
     for needle in [
         "photon-topic-detail",
         "get_topic",
-        "get_events",
+        "EventsBrowser",
         "get_subscriptions",
     ] {
         assert!(
@@ -490,16 +490,18 @@ fn lazy_routes_wire_pages_happy_path() {
 #[test]
 fn ops_path_helpers_encode_segments_happy_path() {
     let events_table = read_app("components/events_table.rs");
-    let topic_card = read_app("components/topic_card.rs");
+    let topics_page = read_app("pages/topics.rs");
     let subs_page = read_app("pages/subscriptions.rs");
     let topic_subs = read_app("components/topic_subscriptions_table.rs");
-    let active_subs = read_app("components/active_subscriptions_table.rs");
+    let attention = read_app("components/needs_attention_table.rs");
+    let dashboard = read_app("pages/dashboard.rs");
     for (label, src) in [
         ("events_table", events_table.as_str()),
-        ("topic_card", topic_card.as_str()),
+        ("topics page", topics_page.as_str()),
         ("subscriptions page", subs_page.as_str()),
         ("topic_subscriptions_table", topic_subs.as_str()),
-        ("active_subscriptions_table", active_subs.as_str()),
+        ("needs_attention_table", attention.as_str()),
+        ("dashboard", dashboard.as_str()),
     ] {
         assert!(
             src.contains("photon_backend::photon_")
@@ -519,9 +521,9 @@ fn ops_path_helpers_encode_segments_happy_path() {
 
 #[test]
 fn ops_path_helpers_drop_encoding_sad_path() {
-    let topic_card = read_app("components/topic_card.rs");
+    let topics_page = read_app("pages/topics.rs");
     assert!(
-        topic_card.contains("photon_backend::photon_topic_path"),
+        topics_page.contains("photon_backend::photon_topic_path"),
         "dropping photon_topic_path reopens path-segment smuggling via topic names"
     );
     let events_table = read_app("components/events_table.rs");
