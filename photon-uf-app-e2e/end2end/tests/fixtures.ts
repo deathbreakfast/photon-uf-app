@@ -34,7 +34,7 @@ export type SeedFixtures = {
   /** A topic with `bulk_total` events and no subscriber. */
   bulk_topic: string;
   bulk_total: number;
-  /** A topic with a subscriber and no events. */
+  /** A topic with no events and no subscriber. */
   quiet_topic: string;
 };
 

@@ -61,7 +61,8 @@ test.describe("e2e.topics", () => {
         { timeout: 60_000 },
       )
       .toBe("stalled");
-    expect(await rowHealth(page, fixtures.quiet_topic)).toBe("not-started");
+    await expect(topicRow(page, fixtures.quiet_topic)).toBeVisible();
+    expect(await rowHealth(page, fixtures.quiet_topic)).toBeNull();
   });
 
   test("e2e.topics.search_matches_names_only", async ({ page }) => {
@@ -164,8 +165,9 @@ test.describe("e2e.topics", () => {
     await expect(quiet).toBeVisible({ timeout: 60_000 });
     await expect(quiet).toContainText("No events in the last 24 hours.");
     await expect(page.getByTestId("photon-topic-caption")).toContainText("0 events in 24 h");
-    const row = page.getByTestId("photon-topic-subscriber-row").filter({ hasText: "e2e-quiet" });
-    await expect(row).toContainText("Not started");
+    await expect(page.getByTestId("photon-topic-subscribers")).toContainText(
+      "No subscriptions read this topic yet",
+    );
   });
 
   test("e2e.topics.not_found_sad", async ({ page }) => {

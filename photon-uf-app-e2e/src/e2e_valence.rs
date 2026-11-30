@@ -59,7 +59,7 @@ pub struct FixtureIds {
     pub bulk_topic: String,
     /// Events on the bulk topic.
     pub bulk_total: u64,
-    /// Topic with a subscriber and no events.
+    /// Topic with no events and no subscriber.
     pub quiet_topic: String,
 }
 
@@ -142,7 +142,8 @@ async fn on_e2e_ops(_actor: Box<dyn Actor>, event: E2eOpsEvent) -> photon::Resul
 pub const E2E_BULK_TOPIC: &str = "test.photon.e2e.bulk";
 /// Events published to [`E2E_BULK_TOPIC`] at boot.
 pub const E2E_BULK_EVENTS: u32 = 412;
-/// Topic with a subscriber and no events.
+/// Topic with no events and no subscriber (a subscriber would read Not started, which the
+/// subscriptions spec expects nobody to be).
 pub const E2E_QUIET_TOPIC: &str = "test.photon.e2e.quiet";
 
 /// Keyed, so the topics list shows a "Keyed by batch" badge.
@@ -155,12 +156,6 @@ pub struct E2eBulkEvent {
 #[topic(name = "test.photon.e2e.quiet")]
 pub struct E2eQuietEvent {
     pub n: u32,
-}
-
-/// Never runs: nothing publishes to the quiet topic.
-#[subscribe(topic = "test.photon.e2e.quiet", durable = "e2e-quiet")]
-async fn on_e2e_quiet(_actor: Box<dyn Actor>, _event: E2eQuietEvent) -> photon::Result<()> {
-    Ok(())
 }
 
 /// Topic whose handler parks on every event and never returns.
