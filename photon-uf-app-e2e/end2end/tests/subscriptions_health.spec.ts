@@ -56,9 +56,17 @@ test.describe("e2e.subs_health", () => {
 
     await table.locator('[data-testid="photon-health-filter"] select').selectOption("failing");
     await expect(page).toHaveURL(/\?health=failing/);
+    // Every row left is Failing (the orders fixture's fraud-check fails too).
     await expect
-      .poll(async () => healthsInOrder(page), { timeout: 30_000 })
-      .toEqual(["failing"]);
+      .poll(
+        async () => {
+          const healths = await healthsInOrder(page);
+          return healths.length > 0 && healths.every((h) => h === "failing");
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    await expect(table.getByText("e2e-failing")).toBeVisible();
     await expect(table.getByText("e2e-ops-handler")).toHaveCount(0);
 
     // The filter survives a reload from the URL, and its empty state names it.
