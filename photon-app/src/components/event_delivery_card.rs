@@ -93,7 +93,7 @@ pub fn EventDeliveryCard(
                                 <TableCell>{detail}</TableCell>
                                 <TableCell>{row.at.clone().unwrap_or_default()}</TableCell>
                                 <TableCell>
-                                    {row.can_run.then(|| view! {
+                                    {row.can_edit.then(|| view! {
                                         <Button
                                             appearance=ButtonAppearance::Subtle
                                             size=ButtonSize::Small

@@ -17,8 +17,8 @@
 //!   ("No access" where nothing); a No access row carries only its name and topic.
 //! - Run and Edit checks for actions go through [`require_topic`] and
 //!   [`require_subscription`]. Hosts without an access backend fail closed. Subscription
-//!   actions check the subscription: Run for replay and retry now, Edit for pause, resume
-//!   and skip to latest. Photon records the session user as `by` with each action.
+//!   actions check the subscription: Run for replay and retry now, Edit for pause, resume,
+//!   skip to latest and redeliver. Photon records the session user as `by` with each action.
 //! - Catalog, subscription, and event reads come from Photon (`admin_snapshot`,
 //!   registry, `list_*`, `get_event`).
 //! - Event payloads leave the server with personal fields (the topic schema's
@@ -26,7 +26,7 @@
 //!   returns the real values only after View on the topic and a recorded reason, and writes
 //!   the reveal to the topic's reveal log ([`get_reveal_log`], topic owners only) as the
 //!   session actor.
-//! - [`redeliver_event`] needs Run on the subscription.
+//! - [`redeliver_event`] needs Edit on the subscription.
 //! - Path/query ids are rejected when blank, oversized, or containing `/` `\`,
 //!   controls, or `.` / `..` (`photon_backend::validate_*`).
 //!
@@ -826,7 +826,7 @@ pub async fn get_events_page(
 
 /// Get a single event by ID, personal values masked. Needs View on the event's topic.
 ///
-/// Each delivery row says whether the reader holds Run on that subscription, so the page
+/// Each delivery row says whether the reader holds Edit on that subscription, so the page
 /// offers Redeliver only where it would work.
 #[uf_product_macros::server]
 pub async fn get_event(
@@ -843,10 +843,10 @@ pub async fn get_event(
         require_topic(&event.topic_name, "View").await?;
         let backend = uf_product::access::use_resource_access_backend();
         for row in &mut event.deliveries {
-            row.can_run = reader_can(
+            row.can_edit = reader_can(
                 backend.as_ref(),
                 &crate::permissions::subscription_ref(&row.subscription_id),
-                "Run",
+                "Edit",
             )
             .await;
         }
@@ -929,7 +929,7 @@ pub async fn get_reveal_log(
     reveal_log::list(&valence, &topic_name).await
 }
 
-/// Send one event to one subscription again. Needs Run on the subscription.
+/// Send one event to one subscription again. Needs Edit on the subscription.
 ///
 /// Only that subscription gets the event; its handler runs once more, so it may act twice.
 #[uf_product_macros::server]
@@ -943,7 +943,7 @@ pub async fn redeliver_event(
     require_session(&ctx)?;
     photon_backend::validate_subscription_id(&subscription_id)
         .map_err(|e| ServerFnError::new(format!("redeliver: {e}")))?;
-    require_subscription(&subscription_id, "Run").await?;
+    require_subscription(&subscription_id, "Edit").await?;
     let photon = photon_from_context()?;
     let by = ctx
         .session_user_id()
