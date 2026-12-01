@@ -43,8 +43,8 @@ use leptos::prelude::*;
 pub use photon_backend::{
     DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
     EventsRange, PayloadField, PublishedBy, ReplayPreviewSummary, RevealReason, RevealRecordRow,
-    RevealedFields, SubscriptionHealth, SubscriptionSummary, TopicSummary, WaitingEvents,
-    EVENTS_PAGE_SIZE, MASKED_VALUE, MAX_EVENTS_PAGE,
+    RevealedFields, SchemaField, SubscriptionHealth, SubscriptionSummary, TopicSummary,
+    WaitingEvents, EVENTS_PAGE_SIZE, MASKED_VALUE, MAX_EVENTS_PAGE,
 };
 
 /// App-wide admin permission name
@@ -59,6 +59,9 @@ pub struct TopicRow {
     pub topic: TopicSummary,
     /// The reader's role: Owner, Can run, Can view, or No access.
     pub access: String,
+    /// The team that owns it: its first owner other than the default admin group, else
+    /// [`crate::permissions::DEFAULT_OWNER_LABEL`].
+    pub owner: String,
 }
 
 /// A subscription in the subscriptions list, with what the reader can do on it.
@@ -150,6 +153,8 @@ pub fn redact_topic(topic: TopicSummary) -> TopicSummary {
         schema_json: String::new(),
         event_count_24h: 0,
         subscription_count: 0,
+        worst_health: None,
+        last_event_at: None,
     }
 }
 
@@ -394,17 +399,20 @@ async fn action_target(
 // ============================================================================
 
 /// Get dashboard stats: topic and subscription counts (every resource, as the lists show
-/// them) and events in the last 24 hours on topics the reader can View.
+/// them), events in the last 24 hours on topics the reader can View, and the Failing or
+/// Stalled subscriptions the reader can View.
 #[uf_product_macros::server]
 pub async fn get_dashboard_stats() -> Result<DashboardStats, ServerFnError> {
+    let stall_after = stall_after();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
     let viewable = viewable_topics(&photon).await;
-    let mut stats = photon_backend::ops::load_dashboard_stats(&photon)
+    let now = chrono::Utc::now();
+    let mut stats = photon_backend::ops::load_dashboard_stats_at(&photon, now, stall_after)
         .await
         .map_err(|e| map_ops_err(&e))?;
-    let topics = photon_backend::ops::load_topics(&photon)
+    let topics = photon_backend::ops::load_topics_at(&photon, now, stall_after)
         .await
         .map_err(|e| map_ops_err(&e))?;
     stats.event_count_24h = topics
@@ -412,7 +420,35 @@ pub async fn get_dashboard_stats() -> Result<DashboardStats, ServerFnError> {
         .filter(|t| viewable.contains(&t.topic_name))
         .map(|t| t.event_count_24h)
         .sum();
+    stats.need_attention = viewable_need_attention(&photon, now, stall_after).await?;
     Ok(stats)
+}
+
+/// Failing or Stalled subscriptions the reader can View. Health is hidden on the rest, so
+/// they don't count.
+#[cfg(feature = "ssr")]
+async fn viewable_need_attention(
+    photon: &photon::Photon,
+    now: chrono::DateTime<chrono::Utc>,
+    stall_after: chrono::Duration,
+) -> Result<u32, ServerFnError> {
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
+    let subs = photon_backend::ops::list_subscriptions_at(photon, now, stall_after)
+        .await
+        .map_err(|e| map_ops_err(&e))?;
+    let mut count = 0u32;
+    for sub in subs
+        .iter()
+        .filter(|s| photon_backend::needs_attention(s.health))
+    {
+        let resource = crate::permissions::subscription_ref(&sub.subscription_id);
+        request.restore();
+        if reader_can(backend.as_ref(), &resource, "View").await {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
 }
 
 /// Get recent events for the dashboard, on topics the reader can View.
@@ -439,32 +475,47 @@ pub async fn get_recent_events(
 /// Topics the reader holds nothing on come back with only their name.
 #[uf_product_macros::server]
 pub async fn get_topics() -> Result<Vec<TopicRow>, ServerFnError> {
+    let stall_after = stall_after();
     let request = RequestContexts::capture();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
-    let topics = photon_backend::ops::load_topics(&photon)
+    let topics = photon_backend::ops::load_topics_at(&photon, chrono::Utc::now(), stall_after)
         .await
         .map_err(|e| map_ops_err(&e))?;
     let backend = uf_product::access::use_resource_access_backend();
-    let mut rows = Vec::with_capacity(topics.len());
+    let mut checked = Vec::with_capacity(topics.len());
     for topic in topics {
         let resource = crate::permissions::topic_ref(&topic.topic_name);
+        request.restore();
         let access = reader_access(&request, backend.as_ref(), &resource, false).await;
         let topic = if access == crate::permissions::NO_ACCESS {
             redact_topic(topic)
         } else {
             topic
         };
-        rows.push(TopicRow {
+        checked.push((topic, access, resource));
+    }
+    // Owner lookups start together, as in get_subscriptions.
+    request.restore();
+    let owners = futures::future::join_all(
+        checked
+            .iter()
+            .map(|(_, _, resource)| resource_owners(backend.as_ref(), resource)),
+    )
+    .await;
+    Ok(checked
+        .into_iter()
+        .zip(owners)
+        .map(|((topic, access, _), owner_rows)| TopicRow {
             topic,
             access: access.to_string(),
-        });
-    }
-    Ok(rows)
+            owner: owner_label(&owner_rows),
+        })
+        .collect())
 }
 
-/// Get a single topic by name. Needs View on the topic.
+/// Get a single topic by name, with the reader's role and its owner. Needs View on the topic.
 ///
 /// An unknown name returns `None` before the check: it has no bundle to check against, and the
 /// topics list already shows every name.
@@ -472,20 +523,32 @@ pub async fn get_topics() -> Result<Vec<TopicRow>, ServerFnError> {
 pub async fn get_topic(
     /// Name of the topic to look up.
     topic_name: String,
-) -> Result<Option<TopicSummary>, ServerFnError> {
+) -> Result<Option<TopicRow>, ServerFnError> {
+    let stall_after = stall_after();
+    let request = RequestContexts::capture();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
     photon_backend::validate_topic_name(&topic_name)
         .map_err(|e| ServerFnError::new(format!("get topic: {e}")))?;
-    let Some(topic) = photon_backend::ops::load_topic(&photon, &topic_name)
-        .await
-        .map_err(|e| map_ops_err(&e))?
+    let Some(topic) =
+        photon_backend::ops::load_topic_at(&photon, &topic_name, chrono::Utc::now(), stall_after)
+            .await
+            .map_err(|e| map_ops_err(&e))?
     else {
         return Ok(None);
     };
     require_topic(&topic_name, "View").await?;
-    Ok(Some(topic))
+    let backend = uf_product::access::use_resource_access_backend();
+    let resource = crate::permissions::topic_ref(&topic_name);
+    let access = reader_access(&request, backend.as_ref(), &resource, false).await;
+    request.restore();
+    let owner_rows = resource_owners(backend.as_ref(), &resource).await;
+    Ok(Some(TopicRow {
+        topic,
+        access: access.to_string(),
+        owner: owner_label(&owner_rows),
+    }))
 }
 
 /// Get every subscription (handler inventory + checkpoints via `admin_snapshot`) with the
@@ -1048,6 +1111,8 @@ mod tests {
             schema_json: "{}".into(),
             event_count_24h: 12,
             subscription_count: 3,
+            worst_health: Some(SubscriptionHealth::Stalled),
+            last_event_at: None,
         };
         let redacted = redact_topic(topic);
         assert_eq!(redacted.topic_name, "orders.created");
@@ -1057,6 +1122,7 @@ mod tests {
             (redacted.event_count_24h, redacted.subscription_count),
             (0, 0)
         );
+        assert_eq!(redacted.worst_health, None);
     }
 
     #[test]
@@ -1138,8 +1204,11 @@ mod tests {
                 schema_json: String::new(),
                 event_count_24h: 0,
                 subscription_count: 0,
+                worst_health: None,
+                last_event_at: None,
             }),
             access: crate::permissions::NO_ACCESS.into(),
+            owner: crate::permissions::DEFAULT_OWNER_LABEL.into(),
         };
         assert!(!row.has_access());
         assert!(TopicRow {

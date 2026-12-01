@@ -11,8 +11,7 @@ use orbital::components::{
     SpacingSize, Subtitle2,
 };
 use orbital::primitives::{
-    Flex, FlexGap, MaterialElevation, MaterialVariant, Table, TableBody, TableCell, TableHeader,
-    TableHeaderCell, TableRow,
+    Flex, FlexGap, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow,
 };
 
 /// Rows a table skeleton draws when the real row count isn't known yet.
@@ -82,28 +81,13 @@ pub fn TableSkeleton(
     }
 }
 
-/// `Card` + `CardContent` with one placeholder line per line the loaded card prints.
-#[component]
-pub fn LinesCardSkeleton(
-    /// Width and height of each line.
-    lines: Vec<Line>,
-) -> impl IntoView {
-    view! {
-        <Skeleton attr:data-testid="photon-card-skeleton">
-            <Card>
-                <CardContent>{self::lines(lines)}</CardContent>
-            </Card>
-        </Skeleton>
-    }
-}
-
-/// Loading state for `PhotonStatsGrid`: the same grid with three label-and-value cards.
+/// Loading state for `PhotonStatsGrid`: the same grid with four label-and-value cards.
 #[component]
 pub fn StatsGridSkeleton() -> impl IntoView {
     view! {
         <Skeleton attr:data-testid="photon-stats-skeleton">
-            <AutoGrid min="250px" gap=SpacingSize::Size160>
-                {(0..3)
+            <AutoGrid min="150px" gap=SpacingSize::Size160>
+                {(0..4)
                     .map(|_| view! {
                         <Card>
                             <CardContent>
@@ -113,51 +97,6 @@ pub fn StatsGridSkeleton() -> impl IntoView {
                     })
                     .collect_view()}
             </AutoGrid>
-        </Skeleton>
-    }
-}
-
-/// Which card a [`ListSkeleton`] imitates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListSkeletonKind {
-    /// `TopicCard`: name, schema line, counts line.
-    Topics,
-}
-
-impl ListSkeletonKind {
-    fn lines(self) -> Vec<Line> {
-        match self {
-            Self::Topics => vec![
-                ("160px", SkeletonItemSize::S20),
-                ("70%", SkeletonItemSize::S12),
-                ("180px", SkeletonItemSize::S12),
-            ],
-        }
-    }
-}
-
-/// Loading state for the topics list: three card-shaped
-/// placeholders inside the list's `Card`.
-#[component]
-pub fn ListSkeleton(
-    /// The card shape to imitate.
-    kind: ListSkeletonKind,
-) -> impl IntoView {
-    view! {
-        <Skeleton attr:data-testid="photon-list-skeleton">
-            <Card>
-                <CardContent>
-                    <Flex vertical=true gap=FlexGap::Medium>
-                        {(0..3)
-                            .map(|_| view! {
-                                <Card variant=MaterialVariant::Outlined elevation=MaterialElevation::Flat gap=FlexGap::Size(0)>
-                                    <CardContent>{lines(kind.lines())}</CardContent>
-                                </Card>
-                            })
-                            .collect_view()}
-                    </Flex>
-                </CardContent>
-            </Card>
         </Skeleton>
     }
 }

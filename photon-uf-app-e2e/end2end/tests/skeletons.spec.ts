@@ -44,8 +44,7 @@ test.describe("e2e.skeletons", () => {
     const dash = await openDashboard(page);
     const release = await holdServerFn(page, /\/api\/get_subscriptions[^/?]*(\?|$)/);
 
-    // Second "View All" is Active Subscriptions.
-    await dash.getByRole("button", { name: /View All/ }).nth(1).click();
+    await dash.getByRole("button", { name: "All subscriptions" }).click();
     const subs = page.getByTestId("photon-subscriptions");
     await expect(subs).toBeVisible({ timeout: 30_000 });
     // Skeleton rows under the real headers; the search and Health filter stay.
@@ -63,7 +62,8 @@ test.describe("e2e.skeletons", () => {
 
   test("e2e.skeletons.subscription_detail", async ({ page }) => {
     const seeded = await seedAuth(page, "admin");
-    const subId = seeded.fixtures.subscription_id;
+    // Needs attention links the stalled fixture; healthy ones aren't on the dashboard.
+    const subId = seeded.fixtures.stalled_subscription_id;
     const dash = await openDashboard(page);
     const release = await holdServerFn(page, /\/api\/get_subscription(?!s)[^/?]*(\?|$)/);
 
@@ -93,7 +93,7 @@ test.describe("e2e.skeletons", () => {
     await expect(
       detail
         .getByTestId("photon-subscription-caption")
-        .getByRole("link", { name: seeded.fixtures.topic_name }),
+        .getByRole("link", { name: "test.photon.e2e.stall" }),
     ).toBeVisible();
     await expectShellKept(page);
   });
@@ -104,8 +104,7 @@ test.describe("e2e.skeletons", () => {
     // Hold every server fn so the events page stays on its table skeleton.
     const release = await holdServerFn(page, /\/api\//);
 
-    // First "View All" is Recent Events.
-    await dash.getByRole("button", { name: /View All/ }).first().click();
+    await dash.getByRole("button", { name: "All events" }).click();
     const events = page.getByTestId("photon-events");
     await expect(events).toBeVisible({ timeout: 30_000 });
     const skeleton = events.getByTestId("photon-table-skeleton");

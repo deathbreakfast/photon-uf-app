@@ -17,6 +17,8 @@ fn sample_topic(name: &str, subs: u32) -> TopicSummary {
         schema_json: r#"{"type":"object"}"#.into(),
         event_count_24h: 4,
         subscription_count: subs,
+        worst_health: None,
+        last_event_at: None,
     }
 }
 

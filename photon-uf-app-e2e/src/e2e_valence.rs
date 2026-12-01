@@ -55,6 +55,12 @@ pub struct FixtureIds {
     pub failing_subscription_id: String,
     /// Handler paused at boot with events waiting, for Skip.
     pub backlog_subscription_id: String,
+    /// Topic with [`E2E_BULK_EVENTS`] events and no subscriber, so 24-hour counts pass 100.
+    pub bulk_topic: String,
+    /// Events on the bulk topic.
+    pub bulk_total: u64,
+    /// Topic with no events and no subscriber.
+    pub quiet_topic: String,
 }
 
 static E2E_STATE: OnceCell<Arc<E2eState>> = OnceCell::const_new();
@@ -130,6 +136,26 @@ async fn on_e2e_ops(_actor: Box<dyn Actor>, event: E2eOpsEvent) -> photon::Resul
     assert_eq!(event.value, 42);
     HANDLER_HITS.fetch_add(1, Ordering::SeqCst);
     Ok(())
+}
+
+/// Topic with many events and no subscriber.
+pub const E2E_BULK_TOPIC: &str = "test.photon.e2e.bulk";
+/// Events published to [`E2E_BULK_TOPIC`] at boot.
+pub const E2E_BULK_EVENTS: u32 = 412;
+/// Topic with no events and no subscriber (a subscriber would read Not started, which the
+/// subscriptions spec expects nobody to be).
+pub const E2E_QUIET_TOPIC: &str = "test.photon.e2e.quiet";
+
+/// Keyed, so the topics list shows a "Keyed by batch" badge.
+#[topic(name = "test.photon.e2e.bulk", keyed_by = "batch")]
+pub struct E2eBulkEvent {
+    pub batch: String,
+    pub n: u32,
+}
+
+#[topic(name = "test.photon.e2e.quiet")]
+pub struct E2eQuietEvent {
+    pub n: u32,
 }
 
 /// Topic whose handler parks on every event and never returns.
@@ -434,6 +460,25 @@ async fn seed_resource_access(
     )
     .await
     .expect("viewer can view the stalled subscription");
+    // ops_viewer sees only the healthy ops topic and handler: nothing needs their attention.
+    set_principal_role(
+        owner,
+        PHOTON_TOPIC,
+        &fixtures.topic_name,
+        (PrincipalKind::User, "ops_viewer"),
+        Role::View,
+    )
+    .await
+    .expect("ops_viewer can view the fixture topic");
+    set_principal_role(
+        owner,
+        PHOTON_SUBSCRIPTION,
+        &fixtures.subscription_id,
+        (PrincipalKind::User, "ops_viewer"),
+        Role::View,
+    )
+    .await
+    .expect("ops_viewer can view the fixture subscription");
 }
 
 async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds> {
@@ -441,6 +486,15 @@ async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
+    // First, so the bulk events are the oldest and the dashboard's recent events show the rest.
+    for n in 0..E2E_BULK_EVENTS {
+        E2eBulkEvent {
+            batch: format!("batch-{}", n % 4),
+            n,
+        }
+        .publish()
+        .await?;
+    }
     E2eOpsEvent { value: 42 }.publish().await?;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
@@ -457,7 +511,8 @@ async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds
 
     let recent = photon_backend::ops::load_recent_events(photon, 50).await?;
     let event_id = recent
-        .first()
+        .iter()
+        .find(|e| e.topic_name == E2E_TOPIC_NAME)
         .map(|e| e.event_id.clone())
         .ok_or_else(|| anyhow::anyhow!("published event missing from recent list"))?;
 
@@ -483,6 +538,9 @@ async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds
         stalled_subscription_id: format!("{E2E_STALL_TOPIC}:e2e-stalled"),
         failing_subscription_id: format!("{E2E_FAIL_TOPIC}:e2e-failing"),
         backlog_subscription_id,
+        bulk_topic: E2E_BULK_TOPIC.into(),
+        bulk_total: u64::from(E2E_BULK_EVENTS),
+        quiet_topic: E2E_QUIET_TOPIC.into(),
         ..FixtureIds::default()
     })
 }
@@ -627,6 +685,7 @@ pub async fn init_e2e_valence() {
             seed_user("admin", true, &system).await;
             seed_user("outsider", true, &system).await;
             seed_user("viewer", true, &system).await;
+            seed_user("ops_viewer", true, &system).await;
             seed_user("unverified", false, &system).await;
             seed_super_user_with_member(&system, "admin").await;
 

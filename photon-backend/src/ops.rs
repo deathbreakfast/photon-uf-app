@@ -13,14 +13,14 @@ use crate::{
     aggregate_checkpoints, checkpoint_delivery_state, clamp_event_list_limit, clamp_events_page,
     clamp_waiting_limit, count_since, dashboard_stats, event_detail_from_transport,
     event_detail_transport_expired, event_summary_from_transport, events_window,
-    find_subscription_by_id, find_topic_by_name, mask_values, normalize_events_search,
-    payload_fields, personal_values, published_by, sort_topics_by_name,
+    find_subscription_by_id, find_topic_by_name, mask_values, needs_attention,
+    normalize_events_search, payload_fields, personal_values, published_by, sort_topics_by_name,
     subscription_summary_from_snapshot, topic_summary, validate_event_id, validate_replay_point,
-    validate_subscription_id, validate_topic_name, CheckpointAggregate, CheckpointState,
-    DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
-    EventsQueryError, HandlerSnapshot, PayloadField, PhotonIdError, ReplayPoint, ReplayPointError,
-    ReplayPreviewSummary, SubscriptionSummary, TopicSummary, WaitingEvents, DEFAULT_STALL_AFTER,
-    EVENTS_PAGE_SIZE, MAX_EVENTS_PAGE,
+    validate_subscription_id, validate_topic_name, worst_health, CheckpointAggregate,
+    CheckpointState, DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary,
+    EventsPage, EventsQuery, EventsQueryError, HandlerSnapshot, PayloadField, PhotonIdError,
+    ReplayPoint, ReplayPointError, ReplayPreviewSummary, SubscriptionSummary, TopicSummary,
+    WaitingEvents, DEFAULT_STALL_AFTER, EVENTS_PAGE_SIZE, MAX_EVENTS_PAGE,
 };
 
 /// Operator-facing ops failure (maps to `ServerFnError` at the Leptos boundary).
@@ -205,25 +205,76 @@ pub async fn list_subscriptions_at(
     Ok(list)
 }
 
-/// Dashboard KPIs from registry size, subscription count, and 24h events.
+/// Dashboard KPIs: registry size, subscription count, events in the last 24 hours and the
+/// subscriptions that need attention (Failing or Stalled).
 pub async fn load_dashboard_stats(photon: &Photon) -> Result<DashboardStats, OpsError> {
+    load_dashboard_stats_at(photon, Utc::now(), DEFAULT_STALL_AFTER).await
+}
+
+/// [`load_dashboard_stats`] with an explicit clock and stall threshold.
+pub async fn load_dashboard_stats_at(
+    photon: &Photon,
+    now: DateTime<Utc>,
+    stall_after: chrono::Duration,
+) -> Result<DashboardStats, OpsError> {
     let topic_count = len_as_u32(photon.registry().len())?;
-    let subscription_count = len_as_u32(list_subscriptions(photon).await?.len())?;
+    let subs = list_subscriptions_at(photon, now, stall_after).await?;
+    let subscription_count = len_as_u32(subs.len())?;
+    let need_attention = len_as_u32(subs.iter().filter(|s| needs_attention(s.health)).count())?;
 
-    let events = photon
-        .list_recent_events(clamp_event_list_limit(1000))
-        .await
-        .map_err(|e| photon_io_err("list recent events", e))?;
-    let now = chrono::Utc::now();
     let day_ago = now - chrono::Duration::hours(24);
-    let stamps: Vec<_> = events.iter().map(|e| e.created_at).collect();
-    let event_count_24h = count_since(&stamps, day_ago);
+    let counted = photon
+        .count_recent_events(Some(day_ago))
+        .await
+        .map_err(|e| photon_io_err("count events", e))?;
+    let event_count_24h = match counted {
+        Some(n) => n,
+        None => listed_since(photon, None, day_ago).await?,
+    };
 
-    Ok(dashboard_stats(
-        topic_count,
-        subscription_count,
-        event_count_24h,
-    ))
+    let mut stats = dashboard_stats(topic_count, subscription_count, event_count_24h);
+    stats.need_attention = need_attention;
+    Ok(stats)
+}
+
+/// Events since `since` (on `topic`, or every topic) by listing them, for stores that can't
+/// count. Stops at the scan cap.
+async fn listed_since(
+    photon: &Photon,
+    topic: Option<&str>,
+    since: DateTime<Utc>,
+) -> Result<u64, OpsError> {
+    let events = photon
+        .list_events(&ListEventsQuery {
+            topic: topic.map(str::to_string),
+            since: Some(since),
+            newest_first: true,
+            limit: MAX_EVENTS_SCAN,
+            ..ListEventsQuery::default()
+        })
+        .await
+        .map_err(|e| photon_io_err("list events", e))?;
+    let stamps: Vec<_> = events.iter().map(|e| e.created_at).collect();
+    Ok(count_since(&stamps, since))
+}
+
+/// RFC 3339 time of the topic's newest event, if it has any.
+async fn last_event_at(photon: &Photon, topic: &str) -> Result<Option<String>, OpsError> {
+    let events = photon
+        .list_events(&ListEventsQuery {
+            topic: Some(topic.to_string()),
+            newest_first: true,
+            limit: 50,
+            ..ListEventsQuery::default()
+        })
+        .await
+        .map_err(|e| photon_io_err("list events", e))?;
+    // Seq counts per key, so the newest by seq may not be the newest by time.
+    Ok(events
+        .iter()
+        .map(|e| e.created_at)
+        .max()
+        .map(|at| at.to_rfc3339()))
 }
 
 /// Recent events for the dashboard preview table.
@@ -239,32 +290,43 @@ pub async fn load_recent_events(
     Ok(events.iter().map(map_transport_event).collect())
 }
 
-/// All registry topics with per-topic subscription and 24h event counts.
+/// All registry topics with per-topic subscription and 24h event counts and the worst health
+/// among each topic's subscriptions.
 pub async fn load_topics(photon: &Photon) -> Result<Vec<TopicSummary>, OpsError> {
-    let subs = list_subscriptions(photon).await?;
-    let registry = photon.registry();
+    load_topics_at(photon, Utc::now(), DEFAULT_STALL_AFTER).await
+}
+
+/// [`load_topics`] with an explicit clock and stall threshold.
+pub async fn load_topics_at(
+    photon: &Photon,
+    now: DateTime<Utc>,
+    stall_after: chrono::Duration,
+) -> Result<Vec<TopicSummary>, OpsError> {
+    let subs = list_subscriptions_at(photon, now, stall_after).await?;
+    let day_ago = now - chrono::Duration::hours(24);
     let mut topics = Vec::new();
-    for desc in registry.iter() {
+    for desc in photon.registry().iter() {
         let topic_name = desc.topic_name.to_string();
         let subscription_count =
             len_as_u32(subs.iter().filter(|s| s.topic_name == topic_name).count())?;
+        let event_count_24h =
+            match count_window(photon, &[&topic_name], None, day_ago, None).await? {
+                Some(n) => n,
+                None => listed_since(photon, Some(&topic_name), day_ago).await?,
+            };
 
-        let events = photon
-            .list_events_by_topic(&topic_name, None, None, clamp_event_list_limit(1000))
-            .await
-            .map_err(|e| photon_io_err("list events", e))?;
-        let now = chrono::Utc::now();
-        let day_ago = now - chrono::Duration::hours(24);
-        let stamps: Vec<_> = events.iter().map(|e| e.created_at).collect();
-        let event_count_24h = count_since(&stamps, day_ago);
-
-        topics.push(topic_summary(
-            topic_name,
+        let mut topic = topic_summary(
+            topic_name.clone(),
             desc.keyed_by.map(std::string::ToString::to_string),
             desc.schema_json.to_string(),
             event_count_24h,
             subscription_count,
-        ));
+        );
+        topic.worst_health = worst_health(&subs, &topic_name);
+        if event_count_24h == 0 {
+            topic.last_event_at = last_event_at(photon, &topic_name).await?;
+        }
+        topics.push(topic);
     }
     sort_topics_by_name(&mut topics);
     Ok(topics)
@@ -275,8 +337,18 @@ pub async fn load_topic(
     photon: &Photon,
     topic_name: &str,
 ) -> Result<Option<TopicSummary>, OpsError> {
+    load_topic_at(photon, topic_name, Utc::now(), DEFAULT_STALL_AFTER).await
+}
+
+/// [`load_topic`] with an explicit clock and stall threshold.
+pub async fn load_topic_at(
+    photon: &Photon,
+    topic_name: &str,
+    now: DateTime<Utc>,
+    stall_after: chrono::Duration,
+) -> Result<Option<TopicSummary>, OpsError> {
     validate_topic_name(topic_name)?;
-    let topics = load_topics(photon).await?;
+    let topics = load_topics_at(photon, now, stall_after).await?;
     Ok(find_topic_by_name(&topics, topic_name).cloned())
 }
 

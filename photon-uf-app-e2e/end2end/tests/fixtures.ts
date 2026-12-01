@@ -2,7 +2,14 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 export type { Page };
 
-export type SeedAuthKind = "anonymous" | "admin" | "outsider" | "unverified" | "viewer";
+export type SeedAuthKind =
+  | "anonymous"
+  | "admin"
+  | "outsider"
+  | "unverified"
+  | "viewer"
+  /** Can view only the healthy ops topic and its handler. */
+  | "ops_viewer";
 
 export type SeedFixtures = {
   topic_name: string;
@@ -24,6 +31,11 @@ export type SeedFixtures = {
   stalled_subscription_id: string;
   failing_subscription_id: string;
   backlog_subscription_id: string;
+  /** A topic with `bulk_total` events and no subscriber. */
+  bulk_topic: string;
+  bulk_total: number;
+  /** A topic with no events and no subscriber. */
+  quiet_topic: string;
 };
 
 /** Publish fixture events (`ops`, `stall`, `fail` or `backlog`) so a test sets up its own counts. */

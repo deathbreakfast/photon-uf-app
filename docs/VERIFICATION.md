@@ -127,8 +127,11 @@ Do not interrupt the end-to-end run. It stops when Playwright finishes.
 Scenario IDs (validating happy + sad):
 
 - `e2e.auth.anonymous_gate` / `e2e.auth.no_admin` / `e2e.auth.admin_dashboard`
-- `e2e.dashboard.load_happy`
-- `e2e.topics.index_happy` / `e2e.topics.detail_happy` / `e2e.topics.not_found_sad`
+- `e2e.dashboard.load_happy` / `e2e.dashboard.needs_attention_lists_failing_and_stalled` /
+  `e2e.dashboard.everything_keeping_up` / `e2e.dashboard.phone_390`
+- `e2e.topics.index_happy` / `e2e.topics.search_matches_names_only` / `e2e.topics.detail_happy` /
+  `e2e.topics.events_tab_lists_this_topic` / `e2e.topics.quiet_topic_says_no_events` /
+  `e2e.topics.not_found_sad`
 - `e2e.subs.index_happy` / `e2e.subs.detail_happy` / `e2e.subs.not_found_sad`
 - `e2e.events.index_happy` / `e2e.events.detail_happy` / `e2e.events.not_found_sad`
 
