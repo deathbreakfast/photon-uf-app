@@ -381,8 +381,9 @@ async fn seed_photon_admins_group(system: &Valence) {
 }
 
 /// Bundles for every topic and subscription (as host boot does, as System), then Can view for
-/// `viewer` on the fixture topic and subscription, granted by `owner` (a member of the admin
-/// group) the way an owner does it from the Access card.
+/// `viewer` on the fixture topic and the fixture, stalled and failing subscriptions, and Can
+/// run for `runner` on the fixture subscription (Can view on its topic), granted by `owner` (a
+/// member of the admin group) the way an owner does it from the Access card.
 async fn seed_resource_access(
     system: &Valence,
     owner: &Valence,
@@ -434,6 +435,33 @@ async fn seed_resource_access(
     )
     .await
     .expect("viewer can view the stalled subscription");
+    set_principal_role(
+        owner,
+        PHOTON_SUBSCRIPTION,
+        &fixtures.failing_subscription_id,
+        (PrincipalKind::User, "viewer"),
+        Role::View,
+    )
+    .await
+    .expect("viewer can view the failing subscription");
+    set_principal_role(
+        owner,
+        PHOTON_TOPIC,
+        &fixtures.topic_name,
+        (PrincipalKind::User, "runner"),
+        Role::View,
+    )
+    .await
+    .expect("runner can view the fixture topic");
+    set_principal_role(
+        owner,
+        PHOTON_SUBSCRIPTION,
+        &fixtures.subscription_id,
+        (PrincipalKind::User, "runner"),
+        Role::Run,
+    )
+    .await
+    .expect("runner can run the fixture subscription");
 }
 
 async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds> {
@@ -627,6 +655,7 @@ pub async fn init_e2e_valence() {
             seed_user("admin", true, &system).await;
             seed_user("outsider", true, &system).await;
             seed_user("viewer", true, &system).await;
+            seed_user("runner", true, &system).await;
             seed_user("unverified", false, &system).await;
             seed_super_user_with_member(&system, "admin").await;
 

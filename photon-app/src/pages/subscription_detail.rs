@@ -6,21 +6,26 @@ use orbital::primitives::{
     Flex, FlexGap, FlexWrap, Link, Menu, MenuItem, MenuTrigger, MessageBar, MessageBarBody,
     MessageBarIntent, MessageBarTitle,
 };
-use photon_backend::{SubscriptionHealth, SubscriptionSummary};
+use photon_backend::{DeadLetter, SubscriptionHealth, SubscriptionSummary};
 
 use crate::components::{
-    action_notice_view, server_fn_error_bar, server_fn_error_or_denied, waiting_events_error,
-    ActionNotice, PauseDialog, ReplayDialog, ResourceTabs, SkipDialog, SubscriptionHealthBadge,
-    SubscriptionHealthCard, SubscriptionHealthCardSkeleton, SubscriptionMetaCard,
-    SubscriptionMetaCardSkeleton, WaitingEventsCard, WaitingEventsCardSkeleton, WhatToDoCard,
+    action_notice_view, dead_letters_error, server_fn_error_bar, server_fn_error_or_denied,
+    waiting_events_error, ActionNotice, DeadLetterRedeliverDialog, DeadLettersCard,
+    DeadLettersCardSkeleton, DeniedAction, PauseDialog, ReplayDialog, ResourceTabs, SkipDialog,
+    SubscriptionHealthBadge, SubscriptionHealthCard, SubscriptionHealthCardSkeleton,
+    SubscriptionMetaCard, SubscriptionMetaCardSkeleton, WaitingEventsCard,
+    WaitingEventsCardSkeleton, WhatToDoCard,
 };
 use crate::permissions::subscription_ref;
 use crate::server::{
-    get_subscription, get_waiting_events, retry_subscription_now, SubscriptionRow,
+    get_dead_letters, get_subscription, get_waiting_events, retry_subscription_now, SubscriptionRow,
 };
 
 /// Waiting events listed on the page.
 const WAITING_LIMIT: u32 = 10;
+
+/// Dead letters listed on the page.
+const DEAD_LETTER_LIMIT: u32 = 20;
 
 /// "Paused by kenji at 08:20" and what waits while it is paused.
 #[must_use]
@@ -68,8 +73,10 @@ fn caption_line(row: &SubscriptionRow) -> impl IntoView {
 }
 
 /// Detail view for a single subscription: health first, What to do when it's Stalled or
-/// Failing, the events it still owes, and its details, with an Access tab. Pause, Resume,
-/// Replay, Retry now and Skip to latest show for the viewer's role, each behind a confirm.
+/// Failing, the events it still owes, its dead letters, and its details, with an Access tab.
+/// Pause, Resume, Replay, Retry now, Skip to latest and Redeliver show for the viewer's role,
+/// each behind a confirm. A viewer who lacks Run or Edit sees Replay or Pause disabled, with a
+/// way to ask for access.
 ///
 /// Without View on the subscription, its read state gives way to the shared denied state with
 /// Request access.
@@ -91,11 +98,21 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
         move || (id(), refresh.get()),
         |(sid, _)| async move { get_waiting_events(sid, WAITING_LIMIT).await },
     );
+    let dead_res = Resource::new(
+        move || (id(), refresh.get()),
+        |(sid, _)| async move { get_dead_letters(sid, DEAD_LETTER_LIMIT).await },
+    );
 
     let notice = RwSignal::new(None::<ActionNotice>);
     let replay_open = RwSignal::new(false);
     let pause_open = RwSignal::new(false);
     let skip_open = RwSignal::new(false);
+    let redeliver_open = RwSignal::new(false);
+    let redeliver_letter = RwSignal::new(None::<DeadLetter>);
+    let on_redeliver = Callback::new(move |letter: DeadLetter| {
+        redeliver_letter.set(Some(letter));
+        redeliver_open.set(true);
+    });
     let on_done = Callback::new(move |n: ActionNotice| {
         notice.set(Some(n));
         refresh.update(|r| *r += 1);
@@ -150,6 +167,16 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                             let paused = sub.health == SubscriptionHealth::Paused;
                             let can_run = row.can_run() && control;
                             let can_edit = row.can_edit() && control;
+                            // Shown disabled when the reader can see it but lacks the role.
+                            let denied_run = has_access && control && !row.can_run();
+                            let denied_edit = has_access && control && !row.can_edit();
+                            let resource = subscription_ref(&sub.subscription_id);
+                            let pause_label = if paused { "Resume" } else { "Pause" };
+                            let pause_denied_id = if paused {
+                                "photon-sub-action-resume-denied"
+                            } else {
+                                "photon-sub-action-pause-denied"
+                            };
                             let name = sub.subscription_name.clone();
                             view! {
                                 <Flex vertical=true gap=FlexGap::Small>
@@ -163,6 +190,16 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                                                 <Button appearance=ButtonAppearance::Secondary attr:data-testid="photon-sub-action-replay" on_click=Callback::new(move |_| replay_open.set(true))>
                                                     "Replay from…"
                                                 </Button>
+                                            })}
+                                            {denied_run.then(|| view! {
+                                                <div data-testid="photon-sub-action-replay-denied">
+                                                    <DeniedAction resource=resource.clone() action="Run" label="Replay from…" />
+                                                </div>
+                                            })}
+                                            {denied_edit.then(|| view! {
+                                                <div data-testid=pause_denied_id>
+                                                    <DeniedAction resource=resource.clone() action="Edit" label=pause_label />
+                                                </div>
                                             })}
                                             {(can_edit && paused).then(|| view! {
                                                 <Button appearance=ButtonAppearance::Primary attr:data-testid="photon-sub-action-resume" on_click=Callback::new(move |_| pause_open.set(true))>
@@ -193,6 +230,11 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                                     {can_edit.then(|| view! {
                                         <PauseDialog open=pause_open sub=sub.clone() on_done=on_done />
                                         <SkipDialog open=skip_open sub=sub.clone() on_done=on_done />
+                                    })}
+                                    // Redeliver is a delivery, not a stream control, so it doesn't
+                                    // need the backend's pause and replay support.
+                                    {row.can_run().then(|| view! {
+                                        <DeadLetterRedeliverDialog open=redeliver_open sub=sub.clone() letter=redeliver_letter on_done=on_done />
                                     })}
                                 </Flex>
                             }
@@ -239,6 +281,7 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                                                 })}
                                                 {(behind && acts).then(|| view! {
                                                     <WhatToDoCard
+                                                        resource=subscription_ref(&sub.subscription_id)
                                                         sub=sub.clone()
                                                         owner=row.owner.clone()
                                                         can_run=row.can_run()
@@ -256,6 +299,21 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                                                         None => view! { <WaitingEventsCardSkeleton /> }.into_any(),
                                                     }}
                                                 </Transition>
+                                                {
+                                                    let resource = subscription_ref(&sub.subscription_id);
+                                                    let can_run = row.can_run();
+                                                    view! {
+                                                        <Transition fallback=move || view! { <DeadLettersCardSkeleton /> }>
+                                                            {move || match dead_res.get() {
+                                                                Some(Ok(letters)) => view! {
+                                                                    <DeadLettersCard letters=letters resource=resource.clone() can_run=can_run on_redeliver=on_redeliver />
+                                                                }.into_any(),
+                                                                Some(Err(e)) => dead_letters_error(server_fn_error_or_denied(&e, "see this subscription's dead letters")).into_any(),
+                                                                None => view! { <DeadLettersCardSkeleton /> }.into_any(),
+                                                            }}
+                                                        </Transition>
+                                                    }
+                                                }
                                                 <SubscriptionMetaCard sub=sub />
                                             }
                                             .into_any()

@@ -11,16 +11,17 @@ use photon::{ListEventsQuery, Photon};
 
 use crate::{
     aggregate_checkpoints, checkpoint_delivery_state, clamp_event_list_limit, clamp_events_page,
-    clamp_waiting_limit, count_since, dashboard_stats, event_detail_from_transport,
+    clamp_waiting_limit, count_since, dashboard_stats, dead_letter, event_detail_from_transport,
     event_detail_transport_expired, event_summary_from_transport, events_window,
     find_subscription_by_id, find_topic_by_name, mask_values, normalize_events_search,
     payload_fields, personal_values, published_by, sort_topics_by_name,
     subscription_summary_from_snapshot, topic_summary, validate_event_id, validate_replay_point,
-    validate_subscription_id, validate_topic_name, CheckpointAggregate, CheckpointState,
-    DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
-    EventsQueryError, HandlerSnapshot, PayloadField, PhotonIdError, ReplayPoint, ReplayPointError,
-    ReplayPreviewSummary, SubscriptionSummary, TopicSummary, WaitingEvents, DEFAULT_STALL_AFTER,
-    EVENTS_PAGE_SIZE, MAX_EVENTS_PAGE,
+    validate_subscription_id, validate_test_event, validate_topic_name, CheckpointAggregate,
+    CheckpointState, DashboardStats, DeadLetter, DeliveryRow, DeliveryState, EventDetail,
+    EventSummary, EventsPage, EventsQuery, EventsQueryError, HandlerSnapshot, PayloadField,
+    PhotonIdError, ReplayPoint, ReplayPointError, ReplayPreviewSummary, SubscriptionSummary,
+    TestEventError, TopicSummary, WaitingEvents, DEFAULT_STALL_AFTER, EVENTS_PAGE_SIZE,
+    MAX_EVENTS_PAGE,
 };
 
 /// Operator-facing ops failure (maps to `ServerFnError` at the Leptos boundary).
@@ -42,6 +43,12 @@ pub enum OpsError {
     SubscriptionNotFound,
     /// The installed backend can't pause, replay or skip.
     ControlUnsupported,
+    /// The event id names no stored event on the subscription's topic.
+    EventNotFound,
+    /// The topic name names no registered topic.
+    TopicNotFound,
+    /// A test event's key or payload failed validation.
+    InvalidTestEvent(TestEventError),
     /// Photon IO or snapshot failure with operation context.
     PhotonIo {
         /// Stable operation name for logs and operator messages.
@@ -65,6 +72,9 @@ impl std::fmt::Display for OpsError {
                 f,
                 "This Photon backend can't pause, replay or skip subscriptions"
             ),
+            Self::EventNotFound => write!(f, "Photon event not found on this subscription's topic"),
+            Self::TopicNotFound => write!(f, "Photon topic not found"),
+            Self::InvalidTestEvent(e) => write!(f, "{e}"),
             Self::PhotonIo { operation, detail } => write!(f, "Failed to {operation}: {detail}"),
         }
     }
@@ -97,7 +107,14 @@ fn control_err(operation: &'static str, e: photon::PhotonError) -> OpsError {
     match e {
         photon::PhotonError::SubscriptionNotFound(_) => OpsError::SubscriptionNotFound,
         photon::PhotonError::Unsupported(_) => OpsError::ControlUnsupported,
+        photon::PhotonError::EventNotFound(_) => OpsError::EventNotFound,
         other => photon_io_err(operation, other),
+    }
+}
+
+impl From<TestEventError> for OpsError {
+    fn from(value: TestEventError) -> Self {
+        Self::InvalidTestEvent(value)
     }
 }
 
@@ -363,6 +380,54 @@ pub fn retry_subscription_now(photon: &Photon, id: &str, by: &str) -> Result<(),
     photon
         .retry_now(id, by)
         .map_err(|e| control_err("retry subscription", e))
+}
+
+/// The subscription's dead-lettered deliveries, newest first, up to `limit`.
+///
+/// The dead-letter queue is in memory: it holds this node's failures since start.
+pub async fn load_dead_letters(
+    photon: &Photon,
+    id: &str,
+    limit: u32,
+) -> Result<Vec<DeadLetter>, OpsError> {
+    let sub = require_subscription_summary(photon, id).await?;
+    Ok(photon
+        .dlq_records(Some(&sub.subscription_name), clamp_waiting_limit(limit))
+        .into_iter()
+        .map(|r| {
+            dead_letter(
+                r.event_id,
+                r.seq,
+                r.topic_key,
+                r.error,
+                r.attempt,
+                r.recorded_at,
+            )
+        })
+        .collect())
+}
+
+/// Publishes a test event on a registered topic and returns its id.
+///
+/// The payload must be a JSON object under [`crate::MAX_TEST_PAYLOAD_BYTES`]. `actor_json` is
+/// the serialized actor of the person publishing: subscribers reconstruct it like any
+/// publisher's, so the event never runs as System.
+pub async fn publish_test_event(
+    photon: &Photon,
+    topic_name: &str,
+    topic_key: Option<&str>,
+    payload: &str,
+    actor_json: serde_json::Value,
+) -> Result<String, OpsError> {
+    validate_topic_name(topic_name)?;
+    let (key, payload) = validate_test_event(topic_key, payload)?;
+    if !photon.registry().iter().any(|d| d.topic_name == topic_name) {
+        return Err(OpsError::TopicNotFound);
+    }
+    photon
+        .publish(topic_name, key.as_deref(), actor_json, payload)
+        .await
+        .map_err(|e| photon_io_err("publish test event", e))
 }
 
 /// Moves the checkpoint to the head; returns how many waiting events were dropped.

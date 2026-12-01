@@ -109,7 +109,7 @@
 //! assert_eq!(topics.first().map(|t| t.access.as_str()), Some("Can view"));
 //!
 //! let detail = get_topic("orders".into()).await?;
-//! assert_eq!(detail.topic_name, "orders");
+//! assert_eq!(detail.map(|t| t.topic.topic_name).as_deref(), Some("orders"));
 //! ```
 //!
 //! On success the index returns sorted [`TopicRow`]s (topics the reader holds nothing on carry

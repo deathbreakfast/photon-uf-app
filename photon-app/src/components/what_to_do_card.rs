@@ -9,6 +9,9 @@ use orbital::components::{Caption1, Card, CardContent, CardHeader, Subtitle2};
 use orbital::primitives::{Button, ButtonAppearance, Flex, FlexGap, FlexWrap, List, ListItem};
 use photon_backend::{SubscriptionHealth, SubscriptionSummary};
 
+use crate::components::DeniedAction;
+use uf_product::access::ResourceRef;
+
 /// The advice lines for a Stalled or Failing subscription; empty for any other health.
 #[must_use]
 pub fn what_to_do_lines(sub: &SubscriptionSummary, owner: &str) -> Vec<String> {
@@ -49,12 +52,15 @@ pub fn what_to_do_lines(sub: &SubscriptionSummary, owner: &str) -> Vec<String> {
 }
 
 /// What the state means, what to check, and the actions the viewer may take: Pause and
-/// Replay from… when Stalled, Retry now and Pause when Failing.
+/// Replay from… when Stalled, Retry now and Pause when Failing. An action the viewer lacks
+/// shows disabled, with a way to ask for access.
 #[component]
 #[allow(clippy::needless_pass_by_value)] // Leptos props are owned
 pub fn WhatToDoCard(
     /// The subscription (Stalled or Failing).
     sub: SubscriptionSummary,
+    /// The subscription, for the denied buttons.
+    resource: ResourceRef,
     /// The owning team.
     owner: String,
     /// The viewer holds Run (Replay, Retry now).
@@ -71,30 +77,45 @@ pub fn WhatToDoCard(
     let lines = what_to_do_lines(&sub, &owner);
     let failing = sub.health == SubscriptionHealth::Failing;
     let control = sub.supports_control;
-    let pause = (can_edit && control).then(|| {
+    let denied = |testid: &'static str, action: &'static str, label: &'static str| {
+        let resource = resource.clone();
         view! {
-            <Button appearance=ButtonAppearance::Secondary attr:data-testid="photon-what-to-do-pause" on_click=Callback::new(move |_| on_pause.run(()))>
-                "Pause"
-            </Button>
+            <div data-testid=testid>
+                <DeniedAction resource=resource action=action label=label />
+            </div>
+        }
+        .into_any()
+    };
+    let pause = control.then(|| {
+        if can_edit {
+            view! {
+                <Button appearance=ButtonAppearance::Secondary attr:data-testid="photon-what-to-do-pause" on_click=Callback::new(move |_| on_pause.run(()))>
+                    "Pause"
+                </Button>
+            }
+            .into_any()
+        } else {
+            denied("photon-what-to-do-pause-denied", "Edit", "Pause")
         }
     });
-    let second = if failing {
-        can_run.then(|| view! {
+    let second = match (failing, can_run) {
+        (true, true) => Some(view! {
             <Button appearance=ButtonAppearance::Primary attr:data-testid="photon-what-to-do-retry" on_click=Callback::new(move |_| on_retry.run(()))>
                 "Retry now"
             </Button>
-        }.into_any())
-    } else {
-        (can_run && control).then(|| view! {
+        }.into_any()),
+        (true, false) => Some(denied("photon-what-to-do-retry-denied", "Run", "Retry now")),
+        (false, true) => control.then(|| view! {
             <Button appearance=ButtonAppearance::Secondary attr:data-testid="photon-what-to-do-replay" on_click=Callback::new(move |_| on_replay.run(()))>
                 "Replay from…"
             </Button>
-        }.into_any())
+        }.into_any()),
+        (false, false) => control.then(|| denied("photon-what-to-do-replay-denied", "Run", "Replay from…")),
     };
     let (first, last) = if failing {
-        (second, pause.map(IntoAny::into_any))
+        (second, pause)
     } else {
-        (pause.map(IntoAny::into_any), second)
+        (pause, second)
     };
 
     view! {

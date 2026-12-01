@@ -2,7 +2,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 export type { Page };
 
-export type SeedAuthKind = "anonymous" | "admin" | "outsider" | "unverified" | "viewer";
+export type SeedAuthKind = "anonymous" | "admin" | "outsider" | "unverified" | "viewer" | "runner";
 
 export type SeedFixtures = {
   topic_name: string;

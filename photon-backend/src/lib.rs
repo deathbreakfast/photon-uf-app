@@ -20,7 +20,8 @@
 //! - **Event list limits** — Caps `get_events` / `get_recent_events` list size with
 //!   [`clamp_event_list_limit`] and [`MAX_EVENT_LIST_LIMIT`].
 //! - **Ops Photon IO** (`ops` feature) — Loads dashboard / topic / subscription / event
-//!   DTOs from a live `photon::Photon` handle via the `ops` module.
+//!   DTOs and dead letters from a live `photon::Photon` handle, and runs subscription
+//!   actions (pause, replay, skip, redeliver) and test-event publishes, via the `ops` module.
 //!
 //! ## Validate ids
 //!
@@ -150,19 +151,19 @@ mod validate;
 
 pub use mapping::{
     aggregate_checkpoints, checkpoint_delivery_state, clock_words, compute_checkpoint_lag,
-    count_since, dashboard_stats, derive_health, duration_words, event_detail_from_transport,
-    event_detail_transport_expired, event_summary_from_meta, event_summary_from_transport,
-    filter_subscriptions_by_topic, find_checkpoint_head_seq, find_checkpoint_seq,
-    find_subscription_by_id, find_topic_by_name, format_delivery_preview, lag_words,
-    long_duration_words, mask_payload, mask_values, payload_fields, personal_values, published_by,
-    sort_topics_by_name, sort_worst_first, subscription_summary_from_handler,
+    count_since, dashboard_stats, dead_letter, derive_health, duration_words,
+    event_detail_from_transport, event_detail_transport_expired, event_summary_from_meta,
+    event_summary_from_transport, filter_subscriptions_by_topic, find_checkpoint_head_seq,
+    find_checkpoint_seq, find_subscription_by_id, find_topic_by_name, format_delivery_preview,
+    lag_words, long_duration_words, mask_payload, mask_values, payload_fields, personal_values,
+    published_by, sort_topics_by_name, sort_worst_first, subscription_summary_from_handler,
     subscription_summary_from_snapshot, time_words, topic_summary, waiting_text,
     CheckpointAggregate, CheckpointRow, CheckpointState, HandlerSnapshot, HealthInputs,
     DEFAULT_STALL_AFTER,
 };
 pub use types::{
-    DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
-    EventsRange, PausedBy, PayloadField, PhotonIdError, PublishedBy, ReplayPoint,
+    DashboardStats, DeadLetter, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage,
+    EventsQuery, EventsRange, PausedBy, PayloadField, PhotonIdError, PublishedBy, ReplayPoint,
     ReplayPreviewSummary, RetryingEvent, RevealReason, RevealRecordRow, RevealedFields,
     SubscriptionHealth, SubscriptionSummary, TopicSummary, WaitingEvents, EVENTS_PAGE_SIZE,
     MASKED_VALUE, MAX_EVENTS_PAGE,
@@ -171,8 +172,9 @@ pub use validate::{
     clamp_event_list_limit, clamp_events_page, clamp_waiting_limit, confirm_name_matches,
     encode_ops_path_segment, events_window, normalize_events_search, photon_event_path,
     photon_subscription_path, photon_topic_path, validate_event_id, validate_replay_point,
-    validate_subscription_id, validate_topic_name, EventsQueryError, ReplayPointError,
-    MAX_EVENTS_RANGE_DAYS, MAX_EVENT_LIST_LIMIT, MAX_PHOTON_ID_CHARS,
+    validate_subscription_id, validate_test_event, validate_topic_name, EventsQueryError,
+    ReplayPointError, TestEventError, MAX_EVENTS_RANGE_DAYS, MAX_EVENT_LIST_LIMIT,
+    MAX_PHOTON_ID_CHARS, MAX_TEST_PAYLOAD_BYTES,
 };
 
 #[cfg(test)]

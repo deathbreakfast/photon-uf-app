@@ -309,6 +309,68 @@ pub fn confirm_name_matches(typed: &str, subscription_name: &str) -> bool {
     !subscription_name.is_empty() && typed.trim() == subscription_name
 }
 
+/// Largest test-event payload the Publish dialog accepts, in bytes of JSON text.
+pub const MAX_TEST_PAYLOAD_BYTES: usize = 16 * 1024;
+
+/// A test event the Publish dialog can't send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TestEventError {
+    /// The payload wasn't valid JSON; carries the parser's message.
+    InvalidJson(String),
+    /// The payload parsed but wasn't a JSON object.
+    NotAnObject,
+    /// The payload was longer than [`MAX_TEST_PAYLOAD_BYTES`].
+    TooLarge,
+    /// The key was longer than [`MAX_PHOTON_ID_CHARS`] or held control characters.
+    InvalidKey,
+}
+
+impl std::fmt::Display for TestEventError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidJson(e) => write!(f, "Payload isn't valid JSON: {e}"),
+            Self::NotAnObject => write!(f, "Payload must be a JSON object"),
+            Self::TooLarge => write!(
+                f,
+                "Payload is over the {} KB limit for test events",
+                MAX_TEST_PAYLOAD_BYTES / 1024
+            ),
+            Self::InvalidKey => write!(f, "Key is too long or holds control characters"),
+        }
+    }
+}
+
+impl std::error::Error for TestEventError {}
+
+/// Checks a test event's key and payload; returns the trimmed key (`None` when blank) and
+/// the parsed payload.
+///
+/// # Errors
+///
+/// [`TestEventError`] when the payload is over the size cap, isn't JSON or isn't an object,
+/// or the key is too long or holds control characters.
+pub fn validate_test_event(
+    topic_key: Option<&str>,
+    payload: &str,
+) -> Result<(Option<String>, serde_json::Value), TestEventError> {
+    let key = topic_key.map(str::trim).filter(|k| !k.is_empty());
+    if let Some(k) = key {
+        if k.chars().count() > MAX_PHOTON_ID_CHARS || k.chars().any(char::is_control) {
+            return Err(TestEventError::InvalidKey);
+        }
+    }
+    if payload.len() > MAX_TEST_PAYLOAD_BYTES {
+        return Err(TestEventError::TooLarge);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(payload).map_err(|e| TestEventError::InvalidJson(e.to_string()))?;
+    if !value.is_object() {
+        return Err(TestEventError::NotAnObject);
+    }
+    Ok((key.map(str::to_string), value))
+}
+
 #[cfg(test)]
 mod action_input_tests {
     use super::*;
@@ -360,5 +422,36 @@ mod action_input_tests {
         assert!(confirm_name_matches(" warehouse ", "warehouse"));
         assert!(!confirm_name_matches("Warehouse", "warehouse"));
         assert!(!confirm_name_matches("", ""));
+    }
+
+    #[test]
+    fn test_events_validate() {
+        let (key, value) = validate_test_event(Some("  "), r#"{"value": 1}"#).unwrap();
+        assert_eq!(key, None);
+        assert_eq!(value["value"], 1);
+        assert_eq!(
+            validate_test_event(Some(" k-1 "), "{}")
+                .unwrap()
+                .0
+                .as_deref(),
+            Some("k-1")
+        );
+        assert!(matches!(
+            validate_test_event(None, "{"),
+            Err(TestEventError::InvalidJson(_))
+        ));
+        assert_eq!(
+            validate_test_event(None, "[1]"),
+            Err(TestEventError::NotAnObject)
+        );
+        let big = format!(r#"{{"x": "{}"}}"#, "a".repeat(MAX_TEST_PAYLOAD_BYTES));
+        assert_eq!(
+            validate_test_event(None, &big),
+            Err(TestEventError::TooLarge)
+        );
+        assert_eq!(
+            validate_test_event(Some("a\nb"), "{}"),
+            Err(TestEventError::InvalidKey)
+        );
     }
 }

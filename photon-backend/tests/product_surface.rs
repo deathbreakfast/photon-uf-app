@@ -216,7 +216,7 @@ fn ops_reads_drop_resource_gate_sad_path() {
     let get_topic = server_fn_body(&server, "get_topic");
     let gate = get_topic.find("require_topic(").expect("get_topic gate");
     let found = get_topic
-        .rfind("Ok(Some(topic))")
+        .rfind("Ok(Some(TopicRow")
         .expect("get_topic return");
     assert!(
         gate < found,
