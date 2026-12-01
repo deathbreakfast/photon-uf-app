@@ -399,7 +399,8 @@ async fn action_target(
 // ============================================================================
 
 /// Get dashboard stats: topic and subscription counts (every resource, as the lists show
-/// them) and events in the last 24 hours on topics the reader can View.
+/// them), events in the last 24 hours on topics the reader can View, and the Failing or
+/// Stalled subscriptions the reader can View.
 #[uf_product_macros::server]
 pub async fn get_dashboard_stats() -> Result<DashboardStats, ServerFnError> {
     let stall_after = stall_after();
@@ -419,7 +420,35 @@ pub async fn get_dashboard_stats() -> Result<DashboardStats, ServerFnError> {
         .filter(|t| viewable.contains(&t.topic_name))
         .map(|t| t.event_count_24h)
         .sum();
+    stats.need_attention = viewable_need_attention(&photon, now, stall_after).await?;
     Ok(stats)
+}
+
+/// Failing or Stalled subscriptions the reader can View. Health is hidden on the rest, so
+/// they don't count.
+#[cfg(feature = "ssr")]
+async fn viewable_need_attention(
+    photon: &photon::Photon,
+    now: chrono::DateTime<chrono::Utc>,
+    stall_after: chrono::Duration,
+) -> Result<u32, ServerFnError> {
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
+    let subs = photon_backend::ops::list_subscriptions_at(photon, now, stall_after)
+        .await
+        .map_err(|e| map_ops_err(&e))?;
+    let mut count = 0u32;
+    for sub in subs
+        .iter()
+        .filter(|s| photon_backend::needs_attention(s.health))
+    {
+        let resource = crate::permissions::subscription_ref(&sub.subscription_id);
+        request.restore();
+        if reader_can(backend.as_ref(), &resource, "View").await {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
 }
 
 /// Get recent events for the dashboard, on topics the reader can View.

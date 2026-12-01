@@ -99,6 +99,9 @@ test.describe("e2e.dashboard", () => {
     await expect(empty).toBeVisible({ timeout: 60_000 });
     await expect(empty).toContainText("Every subscription is keeping up");
     await expect(page.getByTestId("photon-needs-attention-row")).toHaveCount(0);
+    // The count agrees: failing and stalled subscriptions the reader can't see don't count.
+    await expect(page.getByTestId("photon-stats")).toBeVisible({ timeout: 60_000 });
+    expect(await statValue(page, "Need attention")).toBe(0);
   });
 
   test("e2e.dashboard.phone_390", async ({ page }) => {

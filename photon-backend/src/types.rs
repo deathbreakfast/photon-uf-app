@@ -253,7 +253,8 @@ pub struct DashboardStats {
     pub subscription_count: u32,
     /// Number of events published across all topics in the last 24 hours.
     pub event_count_24h: u64,
-    /// Subscriptions that are Failing or Stalled.
+    /// Subscriptions that are Failing or Stalled. `get_dashboard_stats` narrows this to the
+    /// ones the reader can View.
     pub need_attention: u32,
 }
 
