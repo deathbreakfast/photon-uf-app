@@ -213,6 +213,13 @@ fn prepare_env() {
         if std::env::var_os("VALENCE_OWNERSHIP_UNIFIED_FETCH").is_none() {
             std::env::set_var("VALENCE_OWNERSHIP_UNIFIED_FETCH", "0");
         }
+        // Photon reclaims events more than 5 seqs below a checkpoint by default. Specs look
+        // up fixture events by id (replay from an event, event pages) after later specs have
+        // published more, so keep every event for the run. The expired-event fixture trims
+        // its own partition with `truncate_before`.
+        if std::env::var_os("PHOTON_TRANSPORT_RETAIN_SEQ").is_none() {
+            std::env::set_var("PHOTON_TRANSPORT_RETAIN_SEQ", "1000000");
+        }
     }
 }
 
