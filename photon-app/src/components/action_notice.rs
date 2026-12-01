@@ -22,6 +22,8 @@ pub enum ActionNotice {
     },
     /// The failing event is being retried now.
     Retry,
+    /// This dead-lettered event was delivered again and handled.
+    Redelivered(String),
 }
 
 impl ActionNotice {
@@ -53,6 +55,10 @@ impl ActionNotice {
             Self::Retry => (
                 "Retry started".to_string(),
                 format!("{name} tries the failing event again now."),
+            ),
+            Self::Redelivered(event_id) => (
+                "Event redelivered".to_string(),
+                format!("{name} handled {event_id} this time."),
             ),
         }
     }
@@ -95,5 +101,9 @@ mod tests {
             )
         );
         assert_eq!(ActionNotice::Paused.text(&sub).0, "warehouse paused");
+        assert_eq!(
+            ActionNotice::Redelivered("ev-7".into()).text(&sub).1,
+            "warehouse handled ev-7 this time."
+        );
     }
 }

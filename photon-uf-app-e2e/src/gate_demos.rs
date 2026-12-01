@@ -18,6 +18,9 @@ pub const E2E_UNVERIFIED_USER: &str = "user:unverified";
 pub const E2E_VIEWER_USER: &str = "user:viewer";
 #[cfg(feature = "ssr")]
 pub const E2E_OPS_VIEWER_USER: &str = "user:ops_viewer";
+#[cfg(feature = "ssr")]
+/// Can run on the fixture subscription, Can view on the fixture topic.
+pub const E2E_RUNNER_USER: &str = "user:runner";
 
 /// Session kinds for Playwright seed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +37,8 @@ pub enum E2eAuthKind {
     Viewer,
     /// Verified user with Can view on the healthy ops topic and its handler only.
     OpsViewer,
+    /// Verified user with Can run on the fixture subscription and Can view on its topic.
+    Runner,
 }
 
 impl E2eAuthKind {
@@ -45,6 +50,7 @@ impl E2eAuthKind {
             Self::Unverified => "unverified",
             Self::Viewer => "viewer",
             Self::OpsViewer => "ops_viewer",
+            Self::Runner => "runner",
         }
     }
 
@@ -55,6 +61,7 @@ impl E2eAuthKind {
             "unverified" | "authenticated_unverified" => Self::Unverified,
             "viewer" => Self::Viewer,
             "ops_viewer" => Self::OpsViewer,
+            "runner" => Self::Runner,
             _ => Self::Anonymous,
         }
     }
@@ -68,6 +75,7 @@ impl E2eAuthKind {
             Self::Unverified => Some(E2E_UNVERIFIED_USER),
             Self::Viewer => Some(E2E_VIEWER_USER),
             Self::OpsViewer => Some(E2E_OPS_VIEWER_USER),
+            Self::Runner => Some(E2E_RUNNER_USER),
         }
     }
 
@@ -110,6 +118,14 @@ impl E2eAuthKind {
                 user_id: "ops_viewer".into(),
                 email: Some("ops_viewer@example.com".into()),
                 display_name: Some("Ops viewer".into()),
+                avatar_url: None,
+                roles: vec!["user".into()],
+                email_verified: true,
+            }),
+            Self::Runner => AuthSession::Authenticated(AuthenticatedUser {
+                user_id: "runner".into(),
+                email: Some("runner@example.com".into()),
+                display_name: Some("Runner".into()),
                 avatar_url: None,
                 roles: vec!["user".into()],
                 email_verified: true,

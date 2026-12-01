@@ -137,6 +137,28 @@ test.describe("e2e.sub_actions", () => {
     });
   });
 
+  test("e2e.sub_actions.runner_replays", async ({ page }) => {
+    // Can run: replay works, and the Edit actions show disabled with a way to ask.
+    const seeded = await seedAuth(page, "runner");
+    await publishEvents(page, "ops", 2);
+    await open(page, subPath(seeded.fixtures.subscription_id));
+    const pauseDenied = byTestId(page, "photon-sub-action-pause-denied");
+    await expect(pauseDenied).toBeVisible({ timeout: 60_000 });
+    await expect(pauseDenied.getByTestId("denied-action-button")).toBeDisabled();
+    await expect(pauseDenied.getByTestId("denied-action-ask")).toHaveText("Ask for Edit access");
+    await expect(page.getByTestId("photon-sub-action-pause")).toHaveCount(0);
+    await expect(page.getByTestId("photon-sub-action-more")).toHaveCount(0);
+    await expect(page.getByTestId("photon-sub-action-replay-denied")).toHaveCount(0);
+    await expect(page.getByTestId("photon-subscription-view-only")).toHaveCount(0);
+    await replayWith(page, async (dialog) => {
+      await dialog.getByText("From a sequence number").click();
+      await dialog.getByTestId("photon-replay-seq").locator("input").fill("0");
+      await expect(byTestId(page, "photon-replay-preview")).toContainText("from seq 1 to now", {
+        timeout: 30_000,
+      });
+    });
+  });
+
   test("e2e.sub_actions.replay_from_event_and_time", async ({ page }) => {
     const seeded = await seedAuth(page, "admin");
     await open(page, subPath(seeded.fixtures.subscription_id));
@@ -177,7 +199,7 @@ test.describe("e2e.sub_actions", () => {
     await expect(page.getByTestId("photon-waiting-events-empty")).toContainText("Nothing waiting");
   });
 
-  test("e2e.sub_actions.viewer_sees_no_actions", async ({ page }) => {
+  test("e2e.sub_actions.viewer_sees_denied_actions", async ({ page }) => {
     const seeded = await seedAuth(page, "viewer");
     for (const id of [seeded.fixtures.subscription_id, seeded.fixtures.stalled_subscription_id]) {
       await open(page, subPath(id));
@@ -187,6 +209,12 @@ test.describe("e2e.sub_actions", () => {
       );
       for (const action of ACTIONS) {
         await expect(page.getByTestId(`photon-sub-action-${action}`)).toHaveCount(0);
+      }
+      for (const [action, role] of [["replay", "Run"], ["pause", "Edit"]]) {
+        const denied = byTestId(page, `photon-sub-action-${action}-denied`);
+        await expect(denied).toBeVisible();
+        await expect(denied.getByTestId("denied-action-button")).toBeDisabled();
+        await expect(denied.getByTestId("denied-action-ask")).toHaveText(`Ask for ${role} access`);
       }
       await expect(page.getByTestId("photon-what-to-do")).toHaveCount(0);
       await expect(page.getByTestId("photon-subscription-health")).toBeVisible();

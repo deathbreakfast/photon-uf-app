@@ -3,8 +3,8 @@
 use chrono::{DateTime, Utc};
 
 use crate::types::{
-    DashboardStats, DeliveryState, EventDetail, EventSummary, PausedBy, PayloadField, PublishedBy,
-    RetryingEvent, SchemaField, SubscriptionHealth, SubscriptionSummary, TopicSummary,
+    DashboardStats, DeadLetter, DeliveryState, EventDetail, EventSummary, PausedBy, PayloadField,
+    PublishedBy, RetryingEvent, SchemaField, SubscriptionHealth, SubscriptionSummary, TopicSummary,
     MASKED_VALUE,
 };
 
@@ -543,6 +543,26 @@ pub struct HandlerSnapshot {
     pub retention_secs: Option<u64>,
 }
 
+/// Builds a [`DeadLetter`] row from a dead-letter record's fields.
+#[must_use]
+pub fn dead_letter(
+    event_id: String,
+    seq: i64,
+    topic_key: Option<String>,
+    error: String,
+    attempt: u32,
+    recorded_at: DateTime<Utc>,
+) -> DeadLetter {
+    DeadLetter {
+        event_id,
+        seq,
+        topic_key,
+        error,
+        attempt,
+        recorded_at: recorded_at.to_rfc3339(),
+    }
+}
+
 /// Builds a [`SubscriptionSummary`] with its health from a handler snapshot.
 #[must_use]
 pub fn subscription_summary_from_snapshot(
@@ -945,6 +965,16 @@ mod topic_tests {
 #[cfg(test)]
 mod health_tests {
     use super::*;
+
+    #[test]
+    fn dead_letter_keeps_fields_and_formats_time() {
+        let row = dead_letter("ev-9".into(), 9, Some("k".into()), "boom".into(), 3, now());
+        assert_eq!(row.event_id, "ev-9");
+        assert_eq!(row.seq, 9);
+        assert_eq!(row.topic_key.as_deref(), Some("k"));
+        assert_eq!(row.attempt, 3);
+        assert_eq!(row.recorded_at, "2026-11-28T08:20:00+00:00");
+    }
 
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-11-28T08:20:00Z")
