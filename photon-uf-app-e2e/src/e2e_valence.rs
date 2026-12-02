@@ -239,6 +239,13 @@ fn prepare_env() {
         if std::env::var_os("VALENCE_OWNERSHIP_UNIFIED_FETCH").is_none() {
             std::env::set_var("VALENCE_OWNERSHIP_UNIFIED_FETCH", "0");
         }
+        // Photon reclaims events more than 5 seqs below a checkpoint by default. Specs look
+        // up fixture events by id (replay from an event, event pages) after later specs have
+        // published more, so keep every event for the run. The expired-event fixture trims
+        // its own partition with `truncate_before`.
+        if std::env::var_os("PHOTON_TRANSPORT_RETAIN_SEQ").is_none() {
+            std::env::set_var("PHOTON_TRANSPORT_RETAIN_SEQ", "1000000");
+        }
     }
 }
 
@@ -407,8 +414,9 @@ async fn seed_photon_admins_group(system: &Valence) {
 }
 
 /// Bundles for every topic and subscription (as host boot does, as System), then Can view for
-/// `viewer` on the fixture topic and subscription, granted by `owner` (a member of the admin
-/// group) the way an owner does it from the Access card.
+/// `viewer` on the fixture topic and the fixture, stalled and failing subscriptions, and Can
+/// run for `runner` on the fixture subscription (Can view on its topic), granted by `owner` (a
+/// member of the admin group) the way an owner does it from the Access card.
 async fn seed_resource_access(
     system: &Valence,
     owner: &Valence,
@@ -460,6 +468,15 @@ async fn seed_resource_access(
     )
     .await
     .expect("viewer can view the stalled subscription");
+    set_principal_role(
+        owner,
+        PHOTON_SUBSCRIPTION,
+        &fixtures.failing_subscription_id,
+        (PrincipalKind::User, "viewer"),
+        Role::View,
+    )
+    .await
+    .expect("viewer can view the failing subscription");
     // ops_viewer sees only the healthy ops topic and handler: nothing needs their attention.
     set_principal_role(
         owner,
@@ -472,6 +489,15 @@ async fn seed_resource_access(
     .expect("ops_viewer can view the fixture topic");
     set_principal_role(
         owner,
+        PHOTON_TOPIC,
+        &fixtures.topic_name,
+        (PrincipalKind::User, "runner"),
+        Role::View,
+    )
+    .await
+    .expect("runner can view the fixture topic");
+    set_principal_role(
+        owner,
         PHOTON_SUBSCRIPTION,
         &fixtures.subscription_id,
         (PrincipalKind::User, "ops_viewer"),
@@ -479,6 +505,15 @@ async fn seed_resource_access(
     )
     .await
     .expect("ops_viewer can view the fixture subscription");
+    set_principal_role(
+        owner,
+        PHOTON_SUBSCRIPTION,
+        &fixtures.subscription_id,
+        (PrincipalKind::User, "runner"),
+        Role::Run,
+    )
+    .await
+    .expect("runner can run the fixture subscription");
 }
 
 async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds> {
@@ -686,6 +721,7 @@ pub async fn init_e2e_valence() {
             seed_user("outsider", true, &system).await;
             seed_user("viewer", true, &system).await;
             seed_user("ops_viewer", true, &system).await;
+            seed_user("runner", true, &system).await;
             seed_user("unverified", false, &system).await;
             seed_super_user_with_member(&system, "admin").await;
 

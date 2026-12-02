@@ -9,7 +9,9 @@ export type SeedAuthKind =
   | "unverified"
   | "viewer"
   /** Can view only the healthy ops topic and its handler. */
-  | "ops_viewer";
+  | "ops_viewer"
+  /** Can run the fixture subscription; can view its topic. */
+  | "runner";
 
 export type SeedFixtures = {
   topic_name: string;

@@ -227,6 +227,26 @@ pub struct ReplayPreviewSummary {
     pub already_handled: u64,
 }
 
+/// One dead-lettered delivery: an event a subscription gave up on after its retries.
+///
+/// The dead-letter queue is in memory on the node that answered: it holds that node's
+/// failures since start.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadLetter {
+    /// The failed event's id.
+    pub event_id: String,
+    /// Its sequence number on the topic.
+    pub seq: i64,
+    /// Its partition key, if any.
+    pub topic_key: Option<String>,
+    /// The handler's error, truncated.
+    pub error: String,
+    /// The delivery attempt it failed on.
+    pub attempt: u32,
+    /// RFC 3339 time it was dead-lettered.
+    pub recorded_at: String,
+}
+
 /// Summary of a single Photon event for list views and dashboards.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventSummary {

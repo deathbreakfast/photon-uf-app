@@ -18,7 +18,11 @@
 //! - Run and Edit checks for actions go through [`require_topic`] and
 //!   [`require_subscription`]. Hosts without an access backend fail closed. Subscription
 //!   actions check the subscription: Run for replay and retry now, Edit for pause, resume,
-//!   skip to latest and redeliver. Photon records the session user as `by` with each action.
+//!   skip to latest and redeliver. Publishing a test event checks Run on the topic. Photon
+//!   records the session user as `by` with each subscription action, and a test event carries
+//!   the session actor, so nothing here runs as System. Handlers still run on Photon's
+//!   executor with the event's actor, so a replay or redelivery stays in the subscriber's
+//!   context. Dead-letter reads need View on the subscription.
 //! - Catalog, subscription, and event reads come from Photon (`admin_snapshot`,
 //!   registry, `list_*`, `get_event`).
 //! - Event payloads leave the server with personal fields (the topic schema's
@@ -41,10 +45,10 @@
 
 use leptos::prelude::*;
 pub use photon_backend::{
-    DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
-    EventsRange, PayloadField, PublishedBy, ReplayPreviewSummary, RevealReason, RevealRecordRow,
-    RevealedFields, SchemaField, SubscriptionHealth, SubscriptionSummary, TopicSummary,
-    WaitingEvents, EVENTS_PAGE_SIZE, MASKED_VALUE, MAX_EVENTS_PAGE,
+    DashboardStats, DeadLetter, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage,
+    EventsQuery, EventsRange, PayloadField, PublishedBy, ReplayPreviewSummary, RevealReason,
+    RevealRecordRow, RevealedFields, SchemaField, SubscriptionHealth, SubscriptionSummary,
+    TopicSummary, WaitingEvents, EVENTS_PAGE_SIZE, MASKED_VALUE, MAX_EVENTS_PAGE,
 };
 
 /// App-wide admin permission name
@@ -89,6 +93,12 @@ impl TopicRow {
     #[must_use]
     pub fn has_access(&self) -> bool {
         self.access != crate::permissions::NO_ACCESS
+    }
+
+    /// Whether the reader may publish a test event on it (Run).
+    #[must_use]
+    pub fn can_run(&self) -> bool {
+        matches!(self.access.as_str(), "Owner" | "Can run")
     }
 }
 
@@ -759,6 +769,65 @@ pub async fn retry_subscription_now(
     require_subscription(&subscription_id, "Run").await?;
     photon_backend::ops::retry_subscription_now(&photon, &subscription_id, &by)
         .map_err(|e| map_ops_err(&e))
+}
+
+/// The subscription's dead-lettered deliveries, newest first. Needs View on the
+/// subscription.
+///
+/// The dead-letter queue is in memory on the node that answers.
+#[uf_product_macros::server]
+pub async fn get_dead_letters(
+    /// Subscription id.
+    subscription_id: String,
+    /// Most rows to return (capped at [`photon_backend::MAX_EVENT_LIST_LIMIT`]).
+    limit: u32,
+) -> Result<Vec<DeadLetter>, ServerFnError> {
+    // Read context before the first await: during SSR this runs beside the page's other
+    // reads and can lose it later.
+    let request = RequestContexts::capture();
+    let photon = photon_from_context()?;
+    let ctx = higgs::Higgs::from_request().await?;
+    require_session(&ctx)?;
+    photon_backend::validate_subscription_id(&subscription_id)
+        .map_err(|e| ServerFnError::new(format!("get dead letters: {e}")))?;
+    request.restore();
+    require_subscription(&subscription_id, "View").await?;
+    photon_backend::ops::load_dead_letters(&photon, &subscription_id, limit)
+        .await
+        .map_err(|e| map_ops_err(&e))
+}
+
+/// Publish a test event on a topic as the session actor; returns its id. Needs Run on the
+/// topic.
+///
+/// `payload` is JSON text for an object (up to [`photon_backend::MAX_TEST_PAYLOAD_BYTES`]);
+/// a blank `topic_key` publishes without a key. Every subscription on the topic receives it.
+#[uf_product_macros::server]
+pub async fn publish_test_event(
+    /// Topic name.
+    topic_name: String,
+    /// Optional partition key.
+    topic_key: Option<String>,
+    /// JSON object text.
+    payload: String,
+) -> Result<String, ServerFnError> {
+    let ctx = higgs::Higgs::from_request().await?;
+    require_session(&ctx)?;
+    let photon = photon_from_context()?;
+    photon_backend::validate_topic_name(&topic_name)
+        .map_err(|e| ServerFnError::new(format!("publish test event: {e}")))?;
+    require_topic(&topic_name, "Run").await?;
+    let actor_json = serde_json::to_value(ctx.actor())
+        .map_err(|e| ServerFnError::new(format!("publish test event: actor: {e}")))?;
+    photon_backend::ops::publish_test_event(
+        &photon,
+        &topic_name,
+        topic_key.as_deref(),
+        &payload,
+        actor_json,
+    )
+    .await
+    .map_err(|e| map_ops_err(&e))
 }
 
 /// Get events (recent across all topics, or optionally filter by topic).
