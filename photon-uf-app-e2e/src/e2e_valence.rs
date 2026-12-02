@@ -479,6 +479,96 @@ async fn seed_resource_access(
     )
     .await
     .expect("ops_viewer can view the fixture subscription");
+    seed_teams(system, owner, photon, fixtures).await;
+}
+
+/// Team groups for the "yours first" specs, as `(group id, name, member, owned subscriptions)`.
+fn teams(fixtures: &FixtureIds) -> [(&'static str, &'static str, &'static str, Vec<String>); 2] {
+    [
+        (
+            "team_platform_ops",
+            "Platform ops",
+            "kenji",
+            vec![
+                fixtures.failing_subscription_id.clone(),
+                fixtures.backlog_subscription_id.clone(),
+            ],
+        ),
+        (
+            "team_orders",
+            "Orders",
+            "ada",
+            vec![
+                format!("{}:send-confirmation", fixtures.orders_topic),
+                format!("{}:warehouse", fixtures.orders_topic),
+            ],
+        ),
+    ]
+}
+
+/// Platform ops (Kenji) and Orders (Ada): each team owns two subscriptions and can view every
+/// other topic and subscription, so the two see the same list in different orders.
+async fn seed_teams(system: &Valence, owner: &Valence, photon: &Photon, fixtures: &FixtureIds) {
+    use gauge::resource_permissions::{roles::Role, set_principal_role};
+    use gauge::types::PrincipalKind;
+    use photon_app::permissions::{PHOTON_SUBSCRIPTION, PHOTON_TOPIC};
+
+    let subscriptions: Vec<String> = photon_backend::ops::list_subscriptions(photon)
+        .await
+        .expect("list subscriptions")
+        .into_iter()
+        .map(|s| s.subscription_id)
+        .collect();
+    let topics: Vec<String> = photon
+        .registry()
+        .iter()
+        .map(|d| d.topic_name.to_string())
+        .collect();
+    for (group_id, name, member, owned) in teams(fixtures) {
+        let group = gauge::generated::PermissionGroup::new(
+            None,
+            None,
+            None,
+            name.to_string(),
+            Some(format!("{name} team")),
+            Utc::now(),
+            Utc::now(),
+        )
+        .expect("build team group");
+        gauge::generated::PermissionGroup::upsert(group_id, group, system, valence::use_!(r#"**Test:** Fixture **Permission Group** save for `e2e_valence` so the suite can arrange team ownership for the yours-first specs. CI and developers running the suite only."#))
+            .await
+            .expect("upsert team group");
+        service::add_group_member_user(group_id, member, system)
+            .await
+            .expect("add team member");
+        for sub in &subscriptions {
+            let role = if owned.contains(sub) {
+                Role::Owner
+            } else {
+                Role::View
+            };
+            set_principal_role(
+                owner,
+                PHOTON_SUBSCRIPTION,
+                sub,
+                (PrincipalKind::Group, group_id),
+                role,
+            )
+            .await
+            .expect("team role on a subscription");
+        }
+        for topic in &topics {
+            set_principal_role(
+                owner,
+                PHOTON_TOPIC,
+                topic,
+                (PrincipalKind::Group, group_id),
+                Role::View,
+            )
+            .await
+            .expect("team can view a topic");
+        }
+    }
 }
 
 async fn bootstrap_photon_fixtures(photon: &Photon) -> anyhow::Result<FixtureIds> {
@@ -686,6 +776,8 @@ pub async fn init_e2e_valence() {
             seed_user("outsider", true, &system).await;
             seed_user("viewer", true, &system).await;
             seed_user("ops_viewer", true, &system).await;
+            seed_user("kenji", true, &system).await;
+            seed_user("ada", true, &system).await;
             seed_user("unverified", false, &system).await;
             seed_super_user_with_member(&system, "admin").await;
 

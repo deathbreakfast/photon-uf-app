@@ -13,7 +13,7 @@ use orbital::primitives::{
 };
 use photon_backend::SubscriptionSummary;
 
-use crate::components::{server_fn_error_bar, ActionNotice};
+use crate::components::{server_fn_action_error_bar, ActionNotice};
 use crate::server::skip_subscription_to_latest;
 
 /// What skipping drops.
@@ -90,7 +90,7 @@ pub fn SkipDialog(
                                     />
                                 </div>
                             </Field>
-                            {move || error.get().map(|e| server_fn_error_bar(&e))}
+                            {move || error.get().map(|e| server_fn_action_error_bar(&e, "skip"))}
                         </Flex>
                     </DialogContent>
                     <DialogActions>

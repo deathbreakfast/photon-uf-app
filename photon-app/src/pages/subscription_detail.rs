@@ -4,15 +4,16 @@ use orbital::components::{Caption1, ContentContainer, SpacingSize, Title3};
 use orbital::primitives::{
     Breadcrumb, BreadcrumbButton, BreadcrumbDivider, BreadcrumbItem, Button, ButtonAppearance,
     Flex, FlexGap, FlexWrap, Link, Menu, MenuItem, MenuTrigger, MessageBar, MessageBarBody,
-    MessageBarIntent, MessageBarTitle,
+    MessageBarIntent, MessageBarTitle, Timestamp,
 };
 use photon_backend::{SubscriptionHealth, SubscriptionSummary};
 
 use crate::components::{
-    action_notice_view, server_fn_error_bar, server_fn_error_or_denied, waiting_events_error,
-    ActionNotice, PauseDialog, ReplayDialog, ResourceTabs, SkipDialog, SubscriptionHealthBadge,
-    SubscriptionHealthCard, SubscriptionHealthCardSkeleton, SubscriptionMetaCard,
-    SubscriptionMetaCardSkeleton, WaitingEventsCard, WaitingEventsCardSkeleton, WhatToDoCard,
+    action_notice_view, server_fn_action_error_bar, server_fn_error_or_denied,
+    waiting_events_error, ActionNotice, NotFoundCard, PauseDialog, ReplayDialog, ResourceTabs,
+    SkipDialog, SubscriptionHealthBadge, SubscriptionHealthCard, SubscriptionHealthCardSkeleton,
+    SubscriptionMetaCard, SubscriptionMetaCardSkeleton, WaitingEventsCard,
+    WaitingEventsCardSkeleton, WhatToDoCard,
 };
 use crate::permissions::subscription_ref;
 use crate::server::{
@@ -22,18 +23,11 @@ use crate::server::{
 /// Waiting events listed on the page.
 const WAITING_LIMIT: u32 = 10;
 
-/// "Paused by kenji at 08:20" and what waits while it is paused.
+/// Who paused it ("kenji"), when (RFC 3339, drawn as a Timestamp after "Paused by kenji
+/// at"), and what waits while it is paused.
 #[must_use]
-pub fn paused_text(
-    sub: &SubscriptionSummary,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Option<(String, String)> {
+pub fn paused_text(sub: &SubscriptionSummary) -> Option<(String, String, String)> {
     let paused = sub.paused.as_ref()?;
-    let title = format!(
-        "Paused by {} at {}",
-        paused.by,
-        photon_backend::clock_words(&paused.at, now)
-    );
     let waiting = match sub.waiting {
         0 => "New events wait for it".to_string(),
         1 => "1 event is waiting and new ones join it".to_string(),
@@ -48,7 +42,11 @@ pub fn paused_text(
                 photon_backend::duration_words(r)
             )
         });
-    Some((title, format!("{waiting}. Nothing is lost{retention}.")))
+    Some((
+        paused.by.clone(),
+        paused.at.clone(),
+        format!("{waiting}. Nothing is lost{retention}."),
+    ))
 }
 
 /// The caption under the name: "Reads <topic> · Owner: … · Consumer group".
@@ -215,7 +213,6 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                                     {move || match sub_res.get() {
                                         Some(Ok(Some(row))) => {
                                             let sub = row.sub.clone();
-                                            let now = chrono::Utc::now();
                                             let behind = matches!(sub.health, SubscriptionHealth::Stalled | SubscriptionHealth::Failing);
                                             let acts = row.can_run() || row.can_edit();
                                             let view_only = row.has_access() && !acts;
@@ -223,11 +220,16 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                                             let notice_sub = sub.clone();
                                             view! {
                                                 {move || notice.get().map(|n| action_notice_view(&n, &notice_sub))}
-                                                {move || retry_error.get().map(|e| server_fn_error_bar(&e))}
-                                                {paused_text(&sub, now).map(|(title, body)| view! {
+                                                {move || retry_error.get().map(|e| server_fn_action_error_bar(&e, "retry"))}
+                                                {paused_text(&sub).map(|(by, at, body)| view! {
                                                     <MessageBar intent=MessageBarIntent::Warning attr:data-testid="photon-subscription-paused">
                                                         <MessageBarBody>
-                                                            <MessageBarTitle>{title}</MessageBarTitle>
+                                                            <MessageBarTitle>
+                                                                {format!("Paused by {by} at ")}
+                                                                <span data-testid="photon-subscription-paused-at">
+                                                                    <Timestamp value=at />
+                                                                </span>
+                                                            </MessageBarTitle>
                                                             {body}
                                                         </MessageBarBody>
                                                     </MessageBar>
@@ -260,7 +262,15 @@ pub fn PhotonSubscriptionDetailPage() -> impl IntoView {
                                             }
                                             .into_any()
                                         }
-                                        Some(Ok(None)) => view! { <MessageBar intent=MessageBarIntent::Warning>"Subscription not found"</MessageBar> }.into_any(),
+                                        Some(Ok(None)) => view! {
+                                            <NotFoundCard
+                                                title=format!("No subscription called {}", id())
+                                                hint="It may have been renamed or removed from the code.".to_string()
+                                                action="Back to Subscriptions"
+                                                href=crate::paths::SUBSCRIPTIONS.to_string()
+                                            />
+                                        }
+                                        .into_any(),
                                         Some(Err(e)) => server_fn_error_or_denied(&e, "see this subscription's health"),
                                         None => view! {
                                             <SubscriptionHealthCardSkeleton />
@@ -286,9 +296,6 @@ mod tests {
 
     #[test]
     fn paused_banner_says_who_and_what_waits() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-11-28T09:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
         let sub = SubscriptionSummary {
             paused: Some(PausedBy {
                 by: "kenji".into(),
@@ -299,12 +306,13 @@ mod tests {
             ..SubscriptionSummary::default()
         };
         assert_eq!(
-            paused_text(&sub, now),
+            paused_text(&sub),
             Some((
-                "Paused by kenji at 08:20".to_string(),
+                "kenji".to_string(),
+                "2026-11-28T08:20:00Z".to_string(),
                 "41 events are waiting and new ones join them. Nothing is lost while they stay within the 7 days retention.".to_string()
             ))
         );
-        assert_eq!(paused_text(&SubscriptionSummary::default(), now), None);
+        assert_eq!(paused_text(&SubscriptionSummary::default()), None);
     }
 }

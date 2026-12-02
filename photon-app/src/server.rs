@@ -37,7 +37,9 @@
 //! and mapped with operation context. Missing session and missing Photon context
 //! use [`photon_backend::ops::require_session_user`] and
 //! [`photon_backend::ops::require_photon`]. Photon IO failures are also
-//! `ServerFnError` strings at this boundary.
+//! `ServerFnError` strings at this boundary. Pause and resume refuse with
+//! [`crate::errors::stale_error`] when someone already did it. Pages never show these
+//! strings: [`crate::errors::friendly_error`] turns each into a title and a sentence.
 
 use leptos::prelude::*;
 pub use photon_backend::{
@@ -76,6 +78,48 @@ pub struct SubscriptionRow {
     pub owner: String,
     /// Every owner, for "ask an owner" lines.
     pub owners: Vec<String>,
+    /// Whether the reader, or a team or group they're in, owns it or can edit it (not through
+    /// the Photon admins' default ownership). The list puts these first within each health.
+    #[serde(default)]
+    pub yours: bool,
+}
+
+/// The dashboard's counts, with how many topics and subscriptions the reader can see in full.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DashboardSummary {
+    /// Totals, plus the 24-hour events and Needs attention the reader can View.
+    pub stats: DashboardStats,
+    /// Topics the reader can View.
+    pub topics_in_full: u32,
+    /// Subscriptions the reader can View.
+    pub subscriptions_in_full: u32,
+}
+
+impl DashboardSummary {
+    /// "You can see 0 of 6 subscriptions and 0 of 4 topics in full.", or `None` when the
+    /// reader can see everything.
+    #[must_use]
+    pub fn partial_line(&self) -> Option<String> {
+        let subs = self.stats.subscription_count;
+        let topics = self.stats.topic_count;
+        if self.subscriptions_in_full >= subs && self.topics_in_full >= topics {
+            return None;
+        }
+        let noun = |n: u32, one: &str, many: &str| {
+            if n == 1 {
+                one.to_string()
+            } else {
+                many.to_string()
+            }
+        };
+        Some(format!(
+            "You can see {} of {subs} {} and {} of {topics} {} in full.",
+            self.subscriptions_in_full,
+            noun(subs, "subscription", "subscriptions"),
+            self.topics_in_full,
+            noun(topics, "topic", "topics"),
+        ))
+    }
 }
 
 /// How long events may wait with nothing handled before a subscription reads as Stalled.
@@ -364,6 +408,7 @@ fn subscription_row(
     sub: SubscriptionSummary,
     access: &str,
     owner_rows: &[(String, bool)],
+    yours: bool,
 ) -> SubscriptionRow {
     let mut owners: Vec<String> = owner_rows.iter().map(|(l, _)| l.clone()).collect();
     if owners.is_empty() {
@@ -374,6 +419,36 @@ fn subscription_row(
         access: access.to_string(),
         owner: owner_label(owner_rows),
         owners,
+        yours,
+    }
+}
+
+/// Ids of the subscriptions the reader's teams own, from
+/// [`uf_product::access::ResourceAccessBackend::owned_by`]. Empty without a backend or a
+/// session, or when the backend can't say, which leaves the list in its usual order.
+#[cfg(feature = "ssr")]
+async fn owned_subscriptions(
+    ctx: &higgs::Higgs,
+    backend: Option<&std::sync::Arc<dyn uf_product::access::ResourceAccessBackend>>,
+) -> std::collections::HashSet<String> {
+    let (Some(backend), Some(user)) = (backend, ctx.session_user_id()) else {
+        return std::collections::HashSet::new();
+    };
+    let id = user.strip_prefix("user:").unwrap_or(user).to_string();
+    let actor = uf_product::access::PrincipalRef {
+        kind: uf_product::access::PrincipalKind::User,
+        label: id.clone(),
+        id,
+    };
+    match backend
+        .owned_by(&actor, crate::permissions::PHOTON_SUBSCRIPTION_KIND)
+        .await
+    {
+        Ok(ids) => ids.into_iter().collect(),
+        Err(e) => {
+            leptos::logging::warn!("photon owned_by failed: {e}");
+            std::collections::HashSet::new()
+        }
     }
 }
 
@@ -400,9 +475,10 @@ async fn action_target(
 
 /// Get dashboard stats: topic and subscription counts (every resource, as the lists show
 /// them), events in the last 24 hours on topics the reader can View, and the Failing or
-/// Stalled subscriptions the reader can View.
+/// Stalled subscriptions the reader can View, with how many topics and subscriptions the
+/// reader can View at all.
 #[uf_product_macros::server]
-pub async fn get_dashboard_stats() -> Result<DashboardStats, ServerFnError> {
+pub async fn get_dashboard_stats() -> Result<DashboardSummary, ServerFnError> {
     let stall_after = stall_after();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
@@ -420,35 +496,49 @@ pub async fn get_dashboard_stats() -> Result<DashboardStats, ServerFnError> {
         .filter(|t| viewable.contains(&t.topic_name))
         .map(|t| t.event_count_24h)
         .sum();
-    stats.need_attention = viewable_need_attention(&photon, now, stall_after).await?;
-    Ok(stats)
+    let (subscriptions_in_full, need_attention) =
+        viewable_subscriptions(&photon, now, stall_after).await?;
+    stats.need_attention = need_attention;
+    let topics_in_full = u32::try_from(
+        topics
+            .iter()
+            .filter(|t| viewable.contains(&t.topic_name))
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    Ok(DashboardSummary {
+        stats,
+        topics_in_full,
+        subscriptions_in_full,
+    })
 }
 
-/// Failing or Stalled subscriptions the reader can View. Health is hidden on the rest, so
-/// they don't count.
+/// How many subscriptions the reader can View, and how many of those are Failing or
+/// Stalled. Health is hidden on the rest, so they don't count.
 #[cfg(feature = "ssr")]
-async fn viewable_need_attention(
+async fn viewable_subscriptions(
     photon: &photon::Photon,
     now: chrono::DateTime<chrono::Utc>,
     stall_after: chrono::Duration,
-) -> Result<u32, ServerFnError> {
+) -> Result<(u32, u32), ServerFnError> {
     let request = RequestContexts::capture();
     let backend = uf_product::access::use_resource_access_backend();
     let subs = photon_backend::ops::list_subscriptions_at(photon, now, stall_after)
         .await
         .map_err(|e| map_ops_err(&e))?;
-    let mut count = 0u32;
-    for sub in subs
-        .iter()
-        .filter(|s| photon_backend::needs_attention(s.health))
-    {
+    let mut viewable = 0u32;
+    let mut attention = 0u32;
+    for sub in &subs {
         let resource = crate::permissions::subscription_ref(&sub.subscription_id);
         request.restore();
         if reader_can(backend.as_ref(), &resource, "View").await {
-            count = count.saturating_add(1);
+            viewable = viewable.saturating_add(1);
+            if photon_backend::needs_attention(sub.health) {
+                attention = attention.saturating_add(1);
+            }
         }
     }
-    Ok(count)
+    Ok((viewable, attention))
 }
 
 /// Get recent events for the dashboard, on topics the reader can View.
@@ -563,12 +653,16 @@ pub async fn get_subscriptions() -> Result<Vec<SubscriptionRow>, ServerFnError> 
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
-    let mut subs =
-        photon_backend::ops::list_subscriptions_at(&photon, chrono::Utc::now(), stall_after)
-            .await
-            .map_err(|e| map_ops_err(&e))?;
-    photon_backend::sort_worst_first(&mut subs);
     let backend = uf_product::access::use_resource_access_backend();
+    let owned = owned_subscriptions(&ctx, backend.as_ref()).await;
+    let subs = photon_backend::ops::list_subscriptions_owned_first_at(
+        &photon,
+        chrono::Utc::now(),
+        stall_after,
+        &owned,
+    )
+    .await
+    .map_err(|e| map_ops_err(&e))?;
     let mut checked = Vec::with_capacity(subs.len());
     for sub in subs {
         let resource = crate::permissions::subscription_ref(&sub.subscription_id);
@@ -593,7 +687,10 @@ pub async fn get_subscriptions() -> Result<Vec<SubscriptionRow>, ServerFnError> 
     Ok(checked
         .into_iter()
         .zip(owners)
-        .map(|((sub, access, _), owner_rows)| subscription_row(sub, access, &owner_rows))
+        .map(|((sub, access, _), owner_rows)| {
+            let yours = owned.contains(&sub.subscription_id);
+            subscription_row(sub, access, &owner_rows, yours)
+        })
         .collect())
 }
 
@@ -626,7 +723,11 @@ pub async fn get_subscription(
     let access = reader_access(&request, backend.as_ref(), &resource, true).await;
     request.restore();
     let owner_rows = resource_owners(backend.as_ref(), &resource).await;
-    Ok(Some(subscription_row(sub, access, &owner_rows)))
+    request.restore();
+    let yours = owned_subscriptions(&ctx, backend.as_ref())
+        .await
+        .contains(&sub.subscription_id);
+    Ok(Some(subscription_row(sub, access, &owner_rows, yours)))
 }
 
 /// The events a subscription still owes, oldest first, with the total waiting. Needs View
@@ -650,7 +751,8 @@ pub async fn get_waiting_events(
 }
 
 /// Pause a subscription: Photon stops dispatching to it until someone resumes it. Needs
-/// Edit on the subscription.
+/// Edit on the subscription. Fails with [`crate::errors::stale_error`] when it is already
+/// paused.
 #[uf_product_macros::server]
 pub async fn pause_subscription(
     /// Subscription id.
@@ -659,14 +761,22 @@ pub async fn pause_subscription(
     let ctx = higgs::Higgs::from_request().await?;
     let by = actor_label(&ctx)?;
     let photon = photon_from_context()?;
-    action_target(&photon, &subscription_id, "pause").await?;
+    let sub = action_target(&photon, &subscription_id, "pause").await?;
     require_subscription(&subscription_id, "Edit").await?;
+    if let Some(paused) = &sub.paused {
+        return Err(crate::errors::stale_error(
+            "paused",
+            &sub.subscription_name,
+            &paused.by,
+        ));
+    }
     photon_backend::ops::pause_subscription(&photon, &subscription_id, &by)
         .await
         .map_err(|e| map_ops_err(&e))
 }
 
-/// Resume a paused subscription from its checkpoint. Needs Edit on the subscription.
+/// Resume a paused subscription from its checkpoint. Needs Edit on the subscription. Fails
+/// with [`crate::errors::stale_error`] when it is already running.
 #[uf_product_macros::server]
 pub async fn resume_subscription(
     /// Subscription id.
@@ -675,8 +785,15 @@ pub async fn resume_subscription(
     let ctx = higgs::Higgs::from_request().await?;
     let by = actor_label(&ctx)?;
     let photon = photon_from_context()?;
-    action_target(&photon, &subscription_id, "resume").await?;
+    let sub = action_target(&photon, &subscription_id, "resume").await?;
     require_subscription(&subscription_id, "Edit").await?;
+    if sub.paused.is_none() && sub.enabled {
+        return Err(crate::errors::stale_error(
+            "resumed",
+            &sub.subscription_name,
+            "Someone",
+        ));
+    }
     photon_backend::ops::resume_subscription(&photon, &subscription_id, &by)
         .await
         .map_err(|e| map_ops_err(&e))
@@ -1168,12 +1285,32 @@ mod tests {
     }
 
     #[test]
+    fn partial_line_counts_what_the_reader_sees() {
+        let summary = |subs_seen, topics_seen| DashboardSummary {
+            stats: DashboardStats {
+                topic_count: 4,
+                subscription_count: 6,
+                event_count_24h: 0,
+                need_attention: 0,
+            },
+            topics_in_full: topics_seen,
+            subscriptions_in_full: subs_seen,
+        };
+        assert_eq!(
+            summary(0, 0).partial_line().as_deref(),
+            Some("You can see 0 of 6 subscriptions and 0 of 4 topics in full.")
+        );
+        assert_eq!(summary(6, 4).partial_line(), None);
+    }
+
+    #[test]
     fn roles_decide_actions() {
         let row = |access: &str| SubscriptionRow {
             sub: SubscriptionSummary::default(),
             access: access.into(),
             owner: String::new(),
             owners: vec![],
+            yours: false,
         };
         assert!(row("Owner").can_edit() && row("Owner").can_run());
         assert!(row("Can edit").can_edit() && row("Can edit").can_run());

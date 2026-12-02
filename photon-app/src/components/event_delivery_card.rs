@@ -6,10 +6,10 @@
 #![allow(clippy::doc_markdown)]
 
 use leptos::prelude::*;
-use orbital::components::{Body1, Card, CardContent, CardHeader, Link, Subtitle2};
+use orbital::components::{Body1, Caption1, Card, CardContent, CardHeader, Link, Subtitle2};
 use orbital::primitives::{
     Badge, BadgeAppearance, BadgeColor, Button, ButtonAppearance, ButtonSize, Table, TableBody,
-    TableCell, TableHeader, TableHeaderCell, TableRow,
+    TableCell, TableHeader, TableHeaderCell, TableRow, Timestamp, TimestampStyle,
 };
 
 use crate::server::{DeliveryRow, DeliveryState};
@@ -36,21 +36,23 @@ fn describe(state: &DeliveryState) -> (&'static str, BadgeColor, String) {
             format!("{} in line", ordinal(*position)),
         ),
         DeliveryState::Failed {
-            attempts,
-            error,
-            next_retry_at,
+            attempts, error, ..
         } => {
             let tries = if *attempts == 1 {
                 "1 attempt".to_string()
             } else {
                 format!("{attempts} attempts")
             };
-            let detail = next_retry_at.as_ref().map_or_else(
-                || format!("{tries}. {error}"),
-                |at| format!("{tries}, next retry {at}. {error}"),
-            );
-            ("Failed", BadgeColor::Danger, detail)
+            ("Failed", BadgeColor::Danger, format!("{tries}. {error}"))
         }
+    }
+}
+
+/// When a failed delivery runs again, while it's still retrying.
+fn next_retry(state: &DeliveryState) -> Option<String> {
+    match state {
+        DeliveryState::Failed { next_retry_at, .. } => next_retry_at.clone(),
+        _ => None,
     }
 }
 
@@ -81,6 +83,7 @@ pub fn EventDeliveryCard(
                 <TableBody>
                     {deliveries.into_iter().map(|row| {
                         let (label, color, detail) = describe(&row.state);
+                        let retry = next_retry(&row.state);
                         let href = photon_backend::photon_subscription_path(&row.subscription_id);
                         let testid = format!("photon-delivery-{}", row.subscription_name);
                         let sub_id = row.subscription_id.clone();
@@ -90,8 +93,13 @@ pub fn EventDeliveryCard(
                                 <TableCell>
                                     <Badge appearance=BadgeAppearance::Tint color=color>{label}</Badge>
                                 </TableCell>
-                                <TableCell>{detail}</TableCell>
-                                <TableCell>{row.at.clone().unwrap_or_default()}</TableCell>
+                                <TableCell>
+                                    {detail}
+                                    {retry.map(|at| view! {
+                                        <Caption1 block=true>"Next retry " <Timestamp value=at style=TimestampStyle::Time /></Caption1>
+                                    })}
+                                </TableCell>
+                                <TableCell>{row.at.clone().map(|at| view! { <Timestamp value=at /> })}</TableCell>
                                 <TableCell>
                                     {row.can_run.then(|| view! {
                                         <Button
@@ -138,13 +146,15 @@ mod tests {
 
     #[test]
     fn failed_rows_say_attempts_and_retry() {
-        let (label, _, detail) = describe(&DeliveryState::Failed {
+        let failed = DeliveryState::Failed {
             attempts: 3,
             error: "boom".into(),
-            next_retry_at: Some("08:14".into()),
-        });
+            next_retry_at: Some("2026-11-28T08:14:00Z".into()),
+        };
+        let (label, _, detail) = describe(&failed);
         assert_eq!(label, "Failed");
-        assert_eq!(detail, "3 attempts, next retry 08:14. boom");
+        assert_eq!(detail, "3 attempts. boom");
+        assert_eq!(next_retry(&failed).as_deref(), Some("2026-11-28T08:14:00Z"));
         let (_, _, waiting) = describe(&DeliveryState::Waiting { position: 2 });
         assert_eq!(waiting, "2nd in line");
     }

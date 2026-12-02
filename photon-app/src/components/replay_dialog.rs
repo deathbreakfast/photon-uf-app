@@ -15,7 +15,7 @@ use orbital::primitives::{
 };
 use photon_backend::{ReplayPreviewSummary, SubscriptionSummary};
 
-use crate::components::{server_fn_error_bar, ActionNotice};
+use crate::components::{server_fn_action_error_bar, ActionNotice};
 use crate::server::{replay_preview, replay_subscription};
 
 /// The replay start the dialog sends: `(kind, value)` for the server fns, or `None` while
@@ -229,7 +229,7 @@ pub fn ReplayDialog(
                                     }
                                     .into_any()
                                 }
-                                Some(Some(Err(e))) => server_fn_error_bar(&e),
+                                Some(Some(Err(e))) => server_fn_action_error_bar(&e, "replay"),
                                 _ => ().into_any(),
                             }}
                             <MessageBar intent=MessageBarIntent::Warning>
@@ -239,7 +239,7 @@ pub fn ReplayDialog(
                                 </MessageBarBody>
                             </MessageBar>
                             <Caption1>"Recorded in the subscription history with your name."</Caption1>
-                            {move || error.get().map(|e| server_fn_error_bar(&e))}
+                            {move || error.get().map(|e| server_fn_action_error_bar(&e, "replay"))}
                         </Flex>
                     </DialogContent>
                     <DialogActions>

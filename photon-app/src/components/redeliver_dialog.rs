@@ -11,6 +11,7 @@ use orbital::primitives::{
     DialogTitle, Field, Flex, FlexGap, MessageBar, MessageBarIntent, Select,
 };
 
+use crate::components::server_fn_action_error_bar;
 use crate::server::{redeliver_event, DeliveryRow, DeliveryState};
 
 /// What the subscription did with the event so far, for the dialog's sentence.
@@ -42,7 +43,7 @@ pub fn RedeliverDialog(
     on_done: Callback<String>,
 ) -> impl IntoView {
     let rows = StoredValue::new(rows);
-    let error = RwSignal::new(Option::<String>::None);
+    let error = RwSignal::new(Option::<ServerFnError>::None);
     let event_id = StoredValue::new(event_id);
     let redeliver = Action::new(|input: &(String, String)| {
         let (event_id, sub) = input.clone();
@@ -57,7 +58,7 @@ pub fn RedeliverDialog(
             open.set(false);
             on_done.run(sub);
         }
-        Some(Err(e)) => error.set(Some(e.to_string())),
+        Some(Err(e)) => error.set(Some(e)),
         None => {}
     });
     let pending = redeliver.pending();
@@ -94,9 +95,7 @@ pub fn RedeliverDialog(
                             <MessageBar intent=MessageBarIntent::Warning>
                                 "If the handler doesn't check for duplicates, it acts on this event twice."
                             </MessageBar>
-                            {move || error.get().map(|e| view! {
-                                <MessageBar intent=MessageBarIntent::Error>{e}</MessageBar>
-                            })}
+                            {move || error.get().map(|e| server_fn_action_error_bar(&e, "redeliver to"))}
                         </Flex>
                     </DialogContent>
                     <DialogActions>

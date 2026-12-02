@@ -9,9 +9,10 @@ use leptos::prelude::*;
 use orbital::components::Body1;
 use orbital::primitives::{
     Button, ButtonAppearance, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface,
-    DialogTitle, Field, Flex, FlexGap, MessageBar, MessageBarIntent, Select, Textarea,
+    DialogTitle, Field, Flex, FlexGap, Select, Textarea,
 };
 
+use crate::components::server_fn_error_bar;
 use crate::server::{reveal_event_fields, RevealReason, RevealedFields};
 
 /// The sentence at the top of the dialog: which fields, and what gets recorded.
@@ -43,7 +44,7 @@ pub fn RevealDialog(
 ) -> impl IntoView {
     let reason = RwSignal::new(RevealReason::Support.as_str().to_string());
     let details = RwSignal::new(String::new());
-    let error = RwSignal::new(Option::<String>::None);
+    let error = RwSignal::new(Option::<ServerFnError>::None);
     let sentence = explain(&personal, &event_id);
     let event_id = StoredValue::new(event_id);
 
@@ -57,7 +58,7 @@ pub fn RevealDialog(
             open.set(false);
             on_revealed.run(fields);
         }
-        Some(Err(e)) => error.set(Some(e.to_string())),
+        Some(Err(e)) => error.set(Some(e)),
         None => {}
     });
     let pending = reveal.pending();
@@ -85,9 +86,7 @@ pub fn RevealDialog(
                             <Field label="Details">
                                 <Textarea bind=details attr:data-testid="photon-reveal-details" attr:placeholder="Ticket number, what you're checking" />
                             </Field>
-                            {move || error.get().map(|e| view! {
-                                <MessageBar intent=MessageBarIntent::Error>{e}</MessageBar>
-                            })}
+                            {move || error.get().map(|e| server_fn_error_bar(&e))}
                         </Flex>
                     </DialogContent>
                     <DialogActions>

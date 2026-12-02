@@ -8,7 +8,9 @@ use leptos::prelude::*;
 use orbital::components::{
     Body1, Caption1Strong, Card, CardContent, Grid, GridConfig, GridItem, Link, Text, TextFont,
 };
-use orbital::primitives::{Badge, BadgeAppearance, BadgeColor, Flex, FlexAlign, FlexGap};
+use orbital::primitives::{
+    Badge, BadgeAppearance, BadgeColor, Flex, FlexAlign, FlexGap, Timestamp,
+};
 
 use crate::server::{EventDetail, EventsQuery, EventsRange, PublishedBy, MASKED_VALUE};
 
@@ -90,7 +92,8 @@ pub fn EventMetaCard(
         ("Seq", view! { <Body1 block=true>{event.seq}</Body1> }.into_any()),
         (
             "Published",
-            view! { <Body1 block=true>{event.created_at.clone()}</Body1> }.into_any(),
+            view! { <Body1 block=true><Timestamp value=event.created_at.clone() /></Body1> }
+                .into_any(),
         ),
         ("Published by", published_by),
     ];

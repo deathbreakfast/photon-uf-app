@@ -1,41 +1,40 @@
-//! Shared Err path for Photon page Resources: toast permission denials, soft `MessageBar`.
+//! Shared Err path for Photon page Resources: toast permission denials, then a `MessageBar`
+//! with the error in plain words from [`crate::errors`].
 
 use leptos::prelude::*;
-use orbital::primitives::{MessageBar, MessageBarIntent};
+use orbital::primitives::{MessageBar, MessageBarBody, MessageBarIntent, MessageBarTitle};
 use uf_product::access::AccessDenied;
 use uf_product::services::report_server_fn_error;
 
+use crate::errors::{friendly_action_error, friendly_error};
 use crate::permissions::denied_resource;
 
-/// Report permission failures to the toast bus and render a `MessageBar`.
-///
-/// When the toast handles the error, the bar uses soft copy instead of the raw
-/// server-fn string.
-pub fn server_fn_error_bar(error: &ServerFnError) -> AnyView {
-    let soft = report_server_fn_error(error);
-    let message = if soft {
-        "Couldn't load this section.".to_string()
-    } else {
-        error.to_string()
-    };
+/// An error `MessageBar` with a title and a sentence.
+fn error_bar(title: String, detail: String) -> AnyView {
     view! {
-        <MessageBar intent=MessageBarIntent::Error>{message}</MessageBar>
+        <MessageBar intent=MessageBarIntent::Error attr:data-testid="photon-error-bar">
+            <MessageBarBody>
+                <MessageBarTitle>{title}</MessageBarTitle>
+                {detail}
+            </MessageBarBody>
+        </MessageBar>
     }
     .into_any()
 }
 
-/// Like [`server_fn_error_bar`], with a soft prefix when the toast does not handle it.
-pub fn server_fn_error_bar_with_prefix(prefix: &str, error: &ServerFnError) -> AnyView {
-    let soft = report_server_fn_error(error);
-    let message = if soft {
-        "Couldn't load this section.".to_string()
-    } else {
-        format!("{prefix}{error}")
-    };
-    view! {
-        <MessageBar intent=MessageBarIntent::Error>{message}</MessageBar>
-    }
-    .into_any()
+/// Report permission failures to the toast bus and render the error in plain words.
+pub fn server_fn_error_bar(error: &ServerFnError) -> AnyView {
+    report_server_fn_error(error);
+    let (title, detail) = friendly_error(error);
+    error_bar(title, detail)
+}
+
+/// [`server_fn_error_bar`] for an action the reader tried: a denial reads "You can't
+/// `verb` warehouse".
+pub fn server_fn_action_error_bar(error: &ServerFnError, verb: &str) -> AnyView {
+    report_server_fn_error(error);
+    let (title, detail) = friendly_action_error(error, Some(verb), &[]);
+    error_bar(title, detail)
 }
 
 /// [`AccessDenied`] when the error is a missing action on a topic or subscription, otherwise

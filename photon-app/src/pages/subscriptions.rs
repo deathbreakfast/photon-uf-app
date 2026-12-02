@@ -9,12 +9,12 @@ use orbital::primitives::{
     use_breakpoint_down, Badge, BadgeAppearance, BadgeColor, Breakpoint, DataRecord, DataTable,
     DataTableColumnDef, DataTableEmptyView, DataTableEvents, DataTableFeatures,
     DataTableHeaderChromeConfig, DataTableLoadingStyle, DataTableNoResultsView, DataTableRowModel,
-    DataTableToolbarConfig, DataTableToolbarEnd, Flex, Link, ListViewConfig, MessageBar,
-    MessageBarIntent, PagingMode, Select, SelectBind,
+    DataTableToolbarConfig, DataTableToolbarEnd, Flex, FlexGap, Link, ListViewConfig, MessageBar,
+    MessageBarIntent, PagingMode, Select, SelectBind, Timestamp,
 };
 use photon_backend::SubscriptionHealth;
 
-use crate::components::{server_fn_error_bar, SubscriptionHealthBadge};
+use crate::components::{ListLoadError, SubscriptionHealthBadge, YoursBadge};
 use crate::server::{get_subscriptions, SubscriptionRow};
 
 /// Rows a loading table draws.
@@ -47,13 +47,20 @@ pub const fn empty_message(health: Option<SubscriptionHealth>) -> &'static str {
     }
 }
 
-fn row_model(row: &SubscriptionRow, now: chrono::DateTime<chrono::Utc>) -> DataTableRowModel {
+/// What the Yours cell holds for the reader's own rows; empty for the rest.
+const YOURS: &str = "Yours";
+
+fn row_model(row: &SubscriptionRow) -> DataTableRowModel {
     let sub = &row.sub;
     let has_access = row.has_access();
     let mut cells = HashMap::new();
     cells.insert("name".into(), sub.subscription_name.clone());
     cells.insert("topic".into(), sub.topic_name.clone());
     cells.insert("owner".into(), row.owner.clone());
+    cells.insert(
+        "yours".into(),
+        if row.yours { YOURS } else { "" }.to_string(),
+    );
     cells.insert(
         "health".into(),
         if has_access {
@@ -73,7 +80,9 @@ fn row_model(row: &SubscriptionRow, now: chrono::DateTime<chrono::Utc>) -> DataT
     cells.insert(
         "handled".into(),
         if has_access {
-            photon_backend::time_words(sub.last_handled_at.as_deref(), now)
+            sub.last_handled_at
+                .clone()
+                .unwrap_or_else(|| "Never".to_string())
         } else {
             String::new()
         },
@@ -97,7 +106,23 @@ fn cell_text(record: &DataRecord, field: &str) -> String {
 fn columns() -> Vec<DataTableColumnDef> {
     let name_view = Arc::new(|record: DataRecord| {
         let href = photon_backend::photon_subscription_path(&record.id);
-        view! { <Link href=href>{cell_text(&record, "name")}</Link> }.into_any()
+        let yours = cell_text(&record, "yours") == YOURS;
+        view! {
+            <Flex gap=FlexGap::Small>
+                <Link href=href>{cell_text(&record, "name")}</Link>
+                {yours.then(|| view! { <YoursBadge /> })}
+            </Flex>
+        }
+        .into_any()
+    });
+    // An instant goes through Timestamp; "Never" and the blank No access cell stay as text.
+    let handled_view = Arc::new(|record: DataRecord| {
+        let value = cell_text(&record, "handled");
+        if chrono::DateTime::parse_from_rfc3339(&value).is_ok() {
+            view! { <Timestamp value=value /> }.into_any()
+        } else {
+            view! { <Caption1>{value}</Caption1> }.into_any()
+        }
     });
     let health_view = Arc::new(|record: DataRecord| {
         let label = cell_text(&record, "health");
@@ -124,7 +149,7 @@ fn columns() -> Vec<DataTableColumnDef> {
         DataTableColumnDef::new("owner", "Owner"),
         DataTableColumnDef::new("health", "Health").with_cell_view(health_view),
         DataTableColumnDef::new("waiting", "Waiting").with_cell_view(caption_view("waiting")),
-        DataTableColumnDef::new("handled", "Last handled").with_cell_view(caption_view("handled")),
+        DataTableColumnDef::new("handled", "Last handled").with_cell_view(handled_view),
     ]
 }
 
@@ -148,11 +173,10 @@ fn SubscriptionsTable(
     let rows = StoredValue::new(rows);
     let selected = move || SubscriptionHealth::from_query_key(&health.get());
     let models = move |h: Option<SubscriptionHealth>| {
-        let now = chrono::Utc::now();
         rows.with_value(|rows| {
             filter_by_health(rows, h)
                 .iter()
-                .map(|r| row_model(r, now))
+                .map(row_model)
                 .collect::<Vec<_>>()
         })
     };
@@ -295,7 +319,14 @@ pub fn PhotonSubscriptionsIndexPage() -> impl IntoView {
                             }
                             .into_any()
                         }
-                        Some(Err(e)) => server_fn_error_bar(&e),
+                        Some(Err(e)) => view! {
+                            <ListLoadError
+                                what="subscriptions"
+                                error=e
+                                on_retry=Callback::new(move |()| subs_res.refetch())
+                            />
+                        }
+                        .into_any(),
                         None => view! {
                             <div data-testid="photon-subscriptions-skeleton">
                                 <SubscriptionsTable rows=vec![] health=health loading=true />
@@ -325,6 +356,7 @@ mod tests {
             access: access.into(),
             owner: "Warehouse".into(),
             owners: vec!["Warehouse".into()],
+            yours: false,
         }
     }
 

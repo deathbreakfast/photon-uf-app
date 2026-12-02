@@ -15,12 +15,12 @@ use crate::{
     event_detail_transport_expired, event_summary_from_transport, events_window,
     find_subscription_by_id, find_topic_by_name, mask_values, needs_attention,
     normalize_events_search, payload_fields, personal_values, published_by, sort_topics_by_name,
-    subscription_summary_from_snapshot, topic_summary, validate_event_id, validate_replay_point,
-    validate_subscription_id, validate_topic_name, worst_health, CheckpointAggregate,
-    CheckpointState, DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary,
-    EventsPage, EventsQuery, EventsQueryError, HandlerSnapshot, PayloadField, PhotonIdError,
-    ReplayPoint, ReplayPointError, ReplayPreviewSummary, SubscriptionSummary, TopicSummary,
-    WaitingEvents, DEFAULT_STALL_AFTER, EVENTS_PAGE_SIZE, MAX_EVENTS_PAGE,
+    sort_worst_first_owned, subscription_summary_from_snapshot, topic_summary, validate_event_id,
+    validate_replay_point, validate_subscription_id, validate_topic_name, worst_health,
+    CheckpointAggregate, CheckpointState, DashboardStats, DeliveryRow, DeliveryState, EventDetail,
+    EventSummary, EventsPage, EventsQuery, EventsQueryError, HandlerSnapshot, PayloadField,
+    PhotonIdError, ReplayPoint, ReplayPointError, ReplayPreviewSummary, SubscriptionSummary,
+    TopicSummary, WaitingEvents, DEFAULT_STALL_AFTER, EVENTS_PAGE_SIZE, MAX_EVENTS_PAGE,
 };
 
 /// Operator-facing ops failure (maps to `ServerFnError` at the Leptos boundary).
@@ -145,6 +145,21 @@ fn map_transport_event(ev: &photon::Event) -> EventSummary {
 /// Health uses [`DEFAULT_STALL_AFTER`]; see [`list_subscriptions_at`] to pick the threshold.
 pub async fn list_subscriptions(photon: &Photon) -> Result<Vec<SubscriptionSummary>, OpsError> {
     list_subscriptions_at(photon, Utc::now(), DEFAULT_STALL_AFTER).await
+}
+
+/// Every subscription worst health first, with the ones in `owned` (ids the reader's teams
+/// own, from `ResourceAccessBackend::owned_by`) leading within each health, then by name.
+///
+/// The order is set here so it holds under any filter the list applies afterwards.
+pub async fn list_subscriptions_owned_first_at<S: std::hash::BuildHasher + Sync>(
+    photon: &Photon,
+    now: DateTime<Utc>,
+    stall_after: chrono::Duration,
+    owned: &std::collections::HashSet<String, S>,
+) -> Result<Vec<SubscriptionSummary>, OpsError> {
+    let mut subs = list_subscriptions_at(photon, now, stall_after).await?;
+    sort_worst_first_owned(&mut subs, owned);
+    Ok(subs)
 }
 
 /// [`list_subscriptions`] with an explicit clock and stall threshold.

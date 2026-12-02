@@ -4,7 +4,7 @@
 //! subscriptions. Every call runs as the session actor (`Higgs::from_request`); nothing
 //! elevates to System. Gauge's own implementation of this backend will replace it once it
 //! ships, so this one covers what the Photon pages and specs use: checks, the Access card
-//! view, role changes, group search and access requests.
+//! view, role changes, group search, access requests and the "yours first" ownership read.
 
 use std::collections::BTreeMap;
 
@@ -20,8 +20,8 @@ use photon_app::permissions::{
     PHOTON_SUBSCRIPTION, PHOTON_SUBSCRIPTION_KIND, PHOTON_TOPIC, PHOTON_TOPIC_KIND,
 };
 use uf_product::access::{
-    AccessEntry, AccessError, AccessView, PrincipalKind, PrincipalRef, PrincipalResults, RequestId,
-    ResourceAccessBackend, ResourceRef, Role,
+    owned_resource_ids, AccessEntry, AccessError, AccessView, PrincipalKind, PrincipalRef,
+    PrincipalResults, RequestId, ResourceAccessBackend, ResourceRef, Role,
 };
 use valence::Valence;
 
@@ -33,6 +33,105 @@ pub struct GaugeResourceAccess {
 impl GaugeResourceAccess {
     pub const fn new(admin_group_id: &'static str) -> Self {
         Self { admin_group_id }
+    }
+
+    /// Who holds what on one resource, as `v` may read it.
+    async fn entries(
+        &self,
+        v: &Valence,
+        kind: ResourceKindDescriptor,
+        resource: &ResourceRef,
+    ) -> Result<Vec<AccessEntry>, AccessError> {
+        // Grants per principal. Gauge fills the allow lists only for maintainers, so other
+        // readers see their own role and an empty table.
+        let owners = owners_group_id(kind, &resource.id);
+        let mut grants: BTreeMap<String, (PrincipalRef, Vec<ResourceAction>, bool)> =
+            BTreeMap::new();
+        for action in kind.actions {
+            let record = permission_record_id(kind, &resource.id, *action);
+            let detail = gauge::service::get_permission_detail(&record, v)
+                .await
+                .map_err(|e| backend_err("load access", e))?;
+            for dto in detail.map(|d| d.allow_list).unwrap_or_default() {
+                if dto.kind == GaugeKind::Group && dto.id == owners {
+                    continue;
+                }
+                let principal = principal_from_dto(&dto);
+                grants
+                    .entry(principal.key())
+                    .or_insert_with(|| (principal, Vec::new(), false))
+                    .1
+                    .push(*action);
+            }
+        }
+        if let Some(group) = gauge::service::get_group_detail(&owners, v)
+            .await
+            .map_err(|e| backend_err("load owners", e))?
+        {
+            for dto in group.owner_users.iter().chain(&group.members) {
+                let principal = principal_from_dto(dto);
+                grants
+                    .entry(principal.key())
+                    .or_insert_with(|| (principal, Vec::new(), false))
+                    .2 = true;
+            }
+        }
+
+        Ok(grants
+            .into_values()
+            .filter_map(|(principal, actions, owner)| {
+                let role = if owner {
+                    Role::Owner
+                } else {
+                    role_from_grants(kind, &actions)?
+                };
+                let default_owner =
+                    principal.kind == PrincipalKind::Group && principal.id == self.admin_group_id;
+                Some(AccessEntry {
+                    principal,
+                    role,
+                    default_owner,
+                    umbrella: false,
+                })
+            })
+            .collect())
+    }
+
+    /// The groups among `candidates` that `actor` is in, directly or through another group.
+    async fn groups_with(
+        v: &Valence,
+        actor: &PrincipalRef,
+        candidates: Vec<PrincipalRef>,
+    ) -> Result<Vec<PrincipalRef>, AccessError> {
+        let mut found = Vec::new();
+        for group in candidates {
+            let mut queue = vec![group.id.clone()];
+            let mut seen = std::collections::HashSet::new();
+            let mut member = false;
+            while let Some(id) = queue.pop() {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let Some(detail) = gauge::service::get_group_detail(&id, v)
+                    .await
+                    .map_err(|e| backend_err("load group", e))?
+                else {
+                    continue;
+                };
+                for dto in detail.owner_users.iter().chain(&detail.members) {
+                    let principal = principal_from_dto(dto);
+                    if principal.key() == actor.key() {
+                        member = true;
+                    } else if principal.kind == PrincipalKind::Group {
+                        queue.push(principal.id);
+                    }
+                }
+            }
+            if member {
+                found.push(group);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -161,59 +260,7 @@ impl ResourceAccessBackend for GaugeResourceAccess {
             }
         }
 
-        // Grants per principal. Gauge fills the allow lists only for maintainers, so other
-        // readers see their own role and an empty table.
-        let owners = owners_group_id(kind, &resource.id);
-        let mut grants: BTreeMap<String, (PrincipalRef, Vec<ResourceAction>, bool)> =
-            BTreeMap::new();
-        for action in kind.actions {
-            let record = permission_record_id(kind, &resource.id, *action);
-            let detail = gauge::service::get_permission_detail(&record, &v)
-                .await
-                .map_err(|e| backend_err("load access", e))?;
-            for dto in detail.map(|d| d.allow_list).unwrap_or_default() {
-                if dto.kind == GaugeKind::Group && dto.id == owners {
-                    continue;
-                }
-                let principal = principal_from_dto(&dto);
-                grants
-                    .entry(principal.key())
-                    .or_insert_with(|| (principal, Vec::new(), false))
-                    .1
-                    .push(*action);
-            }
-        }
-        if let Some(group) = gauge::service::get_group_detail(&owners, &v)
-            .await
-            .map_err(|e| backend_err("load owners", e))?
-        {
-            for dto in group.owner_users.iter().chain(&group.members) {
-                let principal = principal_from_dto(dto);
-                grants
-                    .entry(principal.key())
-                    .or_insert_with(|| (principal, Vec::new(), false))
-                    .2 = true;
-            }
-        }
-
-        let entries = grants
-            .into_values()
-            .filter_map(|(principal, actions, owner)| {
-                let role = if owner {
-                    Role::Owner
-                } else {
-                    role_from_grants(kind, &actions)?
-                };
-                let default_owner =
-                    principal.kind == PrincipalKind::Group && principal.id == self.admin_group_id;
-                Some(AccessEntry {
-                    principal,
-                    role,
-                    default_owner,
-                    umbrella: false,
-                })
-            })
-            .collect();
+        let entries = self.entries(&v, kind, resource).await?;
 
         Ok(AccessView {
             entries,
@@ -332,6 +379,40 @@ impl ResourceAccessBackend for GaugeResourceAccess {
         first
             .map(RequestId)
             .ok_or_else(|| backend_err("send the request", "you already have this access"))
+    }
+
+    async fn owned_by(&self, actor: &PrincipalRef, kind: &str) -> Result<Vec<String>, AccessError> {
+        if kind != PHOTON_SUBSCRIPTION_KIND {
+            return Ok(Vec::new());
+        }
+        let photon = crate::e2e_photon();
+        let subs = photon_backend::ops::list_subscriptions(&photon)
+            .await
+            .map_err(|e| backend_err("list subscriptions", e))?;
+        let v = session().await?;
+        let mut rows = Vec::with_capacity(subs.len());
+        for sub in subs {
+            let resource = photon_app::permissions::subscription_ref(&sub.subscription_id);
+            let entries = self.entries(&v, PHOTON_SUBSCRIPTION, &resource).await?;
+            rows.push((sub.subscription_id, entries));
+        }
+        // The actor plus every group on these rows they're in; the admin group's default
+        // ownership never counts, so it isn't a candidate.
+        let mut candidates: BTreeMap<String, PrincipalRef> = BTreeMap::new();
+        for (_, entries) in &rows {
+            for e in entries {
+                if e.principal.kind == PrincipalKind::Group && !e.default_owner {
+                    candidates.insert(e.principal.key(), e.principal.clone());
+                }
+            }
+        }
+        let mut principals = vec![actor.clone()];
+        principals.extend(Self::groups_with(&v, actor, candidates.into_values().collect()).await?);
+        Ok(owned_resource_ids(
+            rows.iter()
+                .map(|(id, entries)| (id.as_str(), entries.iter())),
+            &principals,
+        ))
     }
 
     async fn can(&self, resource: &ResourceRef, action: &str) -> Result<bool, AccessError> {

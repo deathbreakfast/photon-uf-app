@@ -6,14 +6,13 @@ use orbital::components::{
     Subtitle2, Title3,
 };
 use orbital::primitives::{
-    Button, ButtonAppearance, ButtonSize, Flex, Link, Table, TableBody, TableCell, TableHeader,
-    TableHeaderCell, TableRow,
+    Button, ButtonAppearance, ButtonSize, Flex, Link, MessageBar, MessageBarIntent, Table,
+    TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Timestamp,
 };
 
 use crate::components::{
-    needs_attention_rows, server_fn_error_bar, server_fn_error_bar_with_prefix,
-    NeedsAttentionTable, NeedsAttentionTableSkeleton, PhotonStatsGrid, StatsGridSkeleton,
-    TableSkeleton,
+    needs_attention_rows, server_fn_error_bar, NeedsAttentionTable, NeedsAttentionTableSkeleton,
+    PhotonStatsGrid, StatsGridSkeleton, TableSkeleton,
 };
 use crate::server::{get_dashboard_stats, get_recent_events, get_subscriptions, EventSummary};
 
@@ -32,19 +31,18 @@ fn RecentEventsTable(
     let (style_sheet, class_names) = turf::inline_style_sheet_values! {
         .Table { width: 100%; }
     };
-    let now = chrono::Utc::now();
     let body = events
         .into_iter()
         .map(|e| {
             let href = photon_backend::photon_event_path(&e.event_id);
             let topic_href = photon_backend::photon_topic_path(&e.topic_name);
-            let published = photon_backend::time_words(Some(&e.created_at), now);
+            let published = e.created_at;
             view! {
                 <TableRow attr:data-testid="photon-recent-event-row">
                     <TableCell><Link href=href>{e.event_id}</Link></TableCell>
                     <TableCell><Link href=topic_href>{e.topic_name}</Link></TableCell>
                     <TableCell>{e.topic_key.unwrap_or_else(|| "-".into())}</TableCell>
-                    <TableCell>{published}</TableCell>
+                    <TableCell><Timestamp value=published /></TableCell>
                 </TableRow>
             }
         })
@@ -128,6 +126,14 @@ pub fn PhotonDashboardPage() -> impl IntoView {
             <Flex vertical=true gap=SpacingSize::Size240.flex_gap()>
                 <Title3>"Photon"</Title3>
 
+                <Suspense fallback=|| ()>
+                    {move || stats_res.get().and_then(Result::ok).and_then(|s| s.partial_line()).map(|line| view! {
+                        <MessageBar intent=MessageBarIntent::Info attr:data-testid="photon-dashboard-partial">
+                            {line}
+                        </MessageBar>
+                    })}
+                </Suspense>
+
                 <DashboardCard
                     title="Needs attention"
                     action="All subscriptions"
@@ -136,9 +142,12 @@ pub fn PhotonDashboardPage() -> impl IntoView {
                 >
                     <Suspense fallback=move || view! { <NeedsAttentionTableSkeleton /> }>
                         {move || match subs_res.get() {
-                            Some(Ok(rows)) => view! {
-                                <NeedsAttentionTable rows=needs_attention_rows(rows) />
-                            }.into_any(),
+                            Some(Ok(rows)) => {
+                                let can_view_any = rows.iter().any(crate::server::SubscriptionRow::has_access);
+                                view! {
+                                    <NeedsAttentionTable rows=needs_attention_rows(rows) can_view_any=can_view_any />
+                                }.into_any()
+                            }
                             Some(Err(e)) => server_fn_error_bar(&e),
                             None => view! { <NeedsAttentionTableSkeleton /> }.into_any(),
                         }}
@@ -147,10 +156,10 @@ pub fn PhotonDashboardPage() -> impl IntoView {
 
                 <Suspense fallback=move || view! { <StatsGridSkeleton /> }>
                     {move || match stats_res.get() {
-                        Some(Ok(stats)) => view! {
-                            <PhotonStatsGrid stats=stats />
+                        Some(Ok(summary)) => view! {
+                            <PhotonStatsGrid stats=summary.stats />
                         }.into_any(),
-                        Some(Err(e)) => server_fn_error_bar_with_prefix("Failed to load stats: ", &e),
+                        Some(Err(e)) => server_fn_error_bar(&e),
                         None => view! { <StatsGridSkeleton /> }.into_any(),
                     }}
                 </Suspense>

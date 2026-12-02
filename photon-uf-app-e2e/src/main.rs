@@ -9,7 +9,7 @@ use axum::Router;
 use leptos::config::get_configuration;
 use leptos::prelude::provide_context;
 use leptos_axum::{generate_route_list, LeptosRoutes};
-use photon_uf_app_e2e::seed::{publish_events, seed_data};
+use photon_uf_app_e2e::seed::{publish_events, read_fault_layer, seed_data, set_read_fault};
 use photon_uf_app_e2e::{
     e2e_higgs_config, e2e_photon, e2e_router, init_e2e_valence, inject_e2e_session_snapshot, shell,
     wire_gauge_permissions_bridge, App,
@@ -54,6 +54,7 @@ async fn serve() -> anyhow::Result<()> {
         .route("/health", get(|| async { axum::http::StatusCode::OK }))
         .route("/api/test/seed-data", post(seed_data))
         .route("/api/test/publish", post(publish_events))
+        .route("/api/test/read-fault", post(set_read_fault))
         .nest_service("/pkg", ServeDir::new(pkg_dir))
         .nest_service("/fonts", ServeDir::new(fonts_dir))
         .leptos_routes_with_context(
@@ -69,6 +70,7 @@ async fn serve() -> anyhow::Result<()> {
         )
         .fallback(leptos_axum::file_and_error_handler(shell))
         .layer(from_fn(inject_e2e_session_snapshot))
+        .layer(from_fn(read_fault_layer))
         .layer(Extension(router))
         .layer(session_layer)
         .with_state(leptos_options_state);

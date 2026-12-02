@@ -14,7 +14,7 @@ use orbital::primitives::{
 };
 use photon_backend::SubscriptionHealth;
 
-use crate::components::{server_fn_error_bar, SubscriptionHealthBadge};
+use crate::components::{ListLoadError, SubscriptionHealthBadge};
 use crate::server::{get_topics, TopicRow};
 
 /// Rows a loading table draws.
@@ -215,7 +215,14 @@ pub fn PhotonTopicsIndexPage() -> impl IntoView {
                             </div>
                         }
                         .into_any(),
-                        Some(Err(e)) => server_fn_error_bar(&e),
+                        Some(Err(e)) => view! {
+                            <ListLoadError
+                                what="topics"
+                                error=e
+                                on_retry=Callback::new(move |()| topics_res.refetch())
+                            />
+                        }
+                        .into_any(),
                         None => view! {
                             <div data-testid="photon-topics-skeleton">
                                 <TopicsTable rows=vec![] loading=true />

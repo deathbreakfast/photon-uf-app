@@ -1,17 +1,16 @@
 use leptos::prelude::*;
-use leptos_router::hooks::{use_navigate, use_params_map};
-use leptos_router::NavigateOptions;
-use orbital::components::{ContentContainer, EmptyState, SpacingSize, Title3};
+use leptos_router::hooks::use_params_map;
+use orbital::components::{ContentContainer, SpacingSize, Title3};
 use orbital::primitives::{
-    Breadcrumb, BreadcrumbButton, BreadcrumbDivider, BreadcrumbItem, Button, ButtonAppearance,
-    CopyButton, Flex, FlexAlign, FlexGap, FlexWrap, MessageBar, MessageBarBody, MessageBarIntent,
-    MessageBarTitle,
+    Breadcrumb, BreadcrumbButton, BreadcrumbDivider, BreadcrumbItem, CopyButton, Flex, FlexAlign,
+    FlexGap, FlexWrap, MessageBar, MessageBarBody, MessageBarIntent, MessageBarTitle, Timestamp,
+    TimestampStyle,
 };
 
 use crate::components::server_fn_error_or_denied;
 use crate::components::{
-    EventDeliveryCard, EventDetailSkeleton, EventMetaCard, EventPayloadCard, RedeliverDialog,
-    RevealDialog,
+    EventDeliveryCard, EventDetailSkeleton, EventMetaCard, EventPayloadCard, NotFoundCard,
+    RedeliverDialog, RevealDialog,
 };
 use crate::server::{get_event, EventDetail, RevealedFields};
 
@@ -36,18 +35,6 @@ fn day(rfc3339: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(rfc3339).map_or_else(
         |_| rfc3339.to_string(),
         |t| t.format("%b %-d, %Y").to_string(),
-    )
-}
-
-/// "08:31 UTC" from an RFC 3339 time.
-fn time_of_day(rfc3339: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(rfc3339).map_or_else(
-        |_| rfc3339.to_string(),
-        |t| {
-            t.with_timezone(&chrono::Utc)
-                .format("%H:%M UTC")
-                .to_string()
-        },
     )
 }
 
@@ -96,8 +83,6 @@ pub fn PhotonEventDetailPage() -> impl IntoView {
     let reveal_open = RwSignal::new(false);
     let redeliver_open = RwSignal::new(false);
     let redeliver_to = RwSignal::new(String::new());
-    let navigate = use_navigate();
-    let search = Callback::new(move |_| navigate("/photon/events", NavigateOptions::default()));
 
     view! {
         <ContentContainer data_testid="photon-event-detail">
@@ -132,9 +117,9 @@ pub fn PhotonEventDetailPage() -> impl IntoView {
 
                 {move || revealed.get().map(|r| {
                     let who = r.record.revealed_by.clone().unwrap_or_else(|| "you".into());
-                    let line = format!(
-                        "Recorded: {who}, {}, reason {}: \"{}\". The topic's owners can see this in its reveal log.",
-                        time_of_day(&r.record.revealed_at),
+                    let at = r.record.revealed_at.clone();
+                    let rest = format!(
+                        ", reason {}: \"{}\". The topic's owners can see this in its reveal log.",
                         r.record.reason.label(),
                         r.record.details,
                     );
@@ -143,7 +128,9 @@ pub fn PhotonEventDetailPage() -> impl IntoView {
                             <MessageBar intent=MessageBarIntent::Info>
                                 <MessageBarBody>
                                     <MessageBarTitle>"Personal fields shown to you until you leave this page"</MessageBarTitle>
-                                    {line}
+                                    {format!("Recorded: {who}, ")}
+                                    <Timestamp value=at style=TimestampStyle::Time />
+                                    {rest}
                                 </MessageBarBody>
                             </MessageBar>
                         </div>
@@ -220,15 +207,14 @@ pub fn PhotonEventDetailPage() -> impl IntoView {
                             }.into_any()
                         }
                         Ok(None) => view! {
-                            <Flex vertical=true gap=FlexGap::Medium align=FlexAlign::Center attr:data-testid="photon-event-not-found">
-                                <EmptyState
-                                    message="No event with this id"
-                                    description="Check the id for a typo, or search events by id or key."
+                            <div data-testid="photon-event-not-found">
+                                <NotFoundCard
+                                    title=format!("No event with id {}", id.get_untracked())
+                                    hint="The id may be mistyped. Event ids older than the retention are gone for good.".to_string()
+                                    action="Search events"
+                                    href=crate::paths::EVENTS.to_string()
                                 />
-                                <Button appearance=ButtonAppearance::Primary on_click=search>
-                                    "Search events"
-                                </Button>
-                            </Flex>
+                            </div>
                         }.into_any(),
                         Err(e) => server_fn_error_or_denied(&e, "see this event's payload"),
                     })}

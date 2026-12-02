@@ -621,6 +621,26 @@ pub fn sort_worst_first(subs: &mut [SubscriptionSummary]) {
     });
 }
 
+/// Sorts subscriptions worst health first, then the ones in `owned` (ids the reader's teams
+/// own), then by name.
+///
+/// With an empty `owned` this is [`sort_worst_first`].
+pub fn sort_worst_first_owned<S: std::hash::BuildHasher>(
+    subs: &mut [SubscriptionSummary],
+    owned: &std::collections::HashSet<String, S>,
+) {
+    subs.sort_by(|a, b| {
+        a.health
+            .cmp(&b.health)
+            .then_with(|| {
+                let a_owned = owned.contains(&a.subscription_id);
+                let b_owned = owned.contains(&b.subscription_id);
+                b_owned.cmp(&a_owned)
+            })
+            .then_with(|| a.subscription_name.cmp(&b.subscription_name))
+    });
+}
+
 /// A duration in one unit: "6 s", "38 min", "2 h", "7 days".
 #[must_use]
 pub fn duration_words(secs: i64) -> String {
@@ -1128,6 +1148,48 @@ mod health_tests {
         sort_worst_first(&mut subs);
         let names: Vec<_> = subs.iter().map(|s| s.subscription_name.as_str()).collect();
         assert_eq!(names, ["z", "v", "w", "x", "y", "a", "b"]);
+    }
+
+    #[test]
+    fn owned_rows_lead_within_each_health() {
+        let mk = |name: &str, health| SubscriptionSummary {
+            subscription_id: format!("t:{name}"),
+            subscription_name: name.into(),
+            health,
+            ..SubscriptionSummary::default()
+        };
+        let mut subs = vec![
+            mk("a", SubscriptionHealth::Healthy),
+            mk("b", SubscriptionHealth::Healthy),
+            mk("c", SubscriptionHealth::Failing),
+            mk("d", SubscriptionHealth::Failing),
+        ];
+        let owned: std::collections::HashSet<String> =
+            ["t:b".to_string(), "t:d".to_string()].into_iter().collect();
+        sort_worst_first_owned(&mut subs, &owned);
+        let names: Vec<_> = subs.iter().map(|s| s.subscription_name.as_str()).collect();
+        // Health still comes first: an owned Healthy row stays below every Failing one.
+        assert_eq!(names, ["d", "c", "b", "a"]);
+    }
+
+    #[test]
+    fn owned_sort_with_nothing_owned_matches_worst_first() {
+        let mk = |name: &str, health| SubscriptionSummary {
+            subscription_id: format!("t:{name}"),
+            subscription_name: name.into(),
+            health,
+            ..SubscriptionSummary::default()
+        };
+        let base = vec![
+            mk("b", SubscriptionHealth::Healthy),
+            mk("a", SubscriptionHealth::Stalled),
+            mk("c", SubscriptionHealth::Healthy),
+        ];
+        let mut plain = base.clone();
+        sort_worst_first(&mut plain);
+        let mut owned = base;
+        sort_worst_first_owned(&mut owned, &std::collections::HashSet::<String>::new());
+        assert_eq!(plain, owned);
     }
 
     #[test]

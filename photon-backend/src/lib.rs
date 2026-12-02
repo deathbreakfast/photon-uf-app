@@ -156,9 +156,9 @@ pub use mapping::{
     find_checkpoint_seq, find_subscription_by_id, find_topic_by_name, format_delivery_preview,
     lag_words, long_duration_words, mask_payload, mask_values, needs_attention, payload_fields,
     personal_values, published_by, schema_fields, sort_topics_by_name, sort_worst_first,
-    subscription_summary_from_handler, subscription_summary_from_snapshot, time_words,
-    topic_summary, waiting_text, worst_health, CheckpointAggregate, CheckpointRow, CheckpointState,
-    HandlerSnapshot, HealthInputs, DEFAULT_STALL_AFTER,
+    sort_worst_first_owned, subscription_summary_from_handler, subscription_summary_from_snapshot,
+    time_words, topic_summary, waiting_text, worst_health, CheckpointAggregate, CheckpointRow,
+    CheckpointState, HandlerSnapshot, HealthInputs, DEFAULT_STALL_AFTER,
 };
 pub use types::{
     DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
