@@ -178,7 +178,7 @@ pub fn PhotonEventDetailPage() -> impl IntoView {
                             if ev.published_by == crate::server::PublishedBy::Person {
                                 personal.push("the publisher's id".into());
                             }
-                            let runnable: Vec<_> = ev.deliveries.iter().filter(|d| d.can_run).cloned().collect();
+                            let runnable: Vec<_> = ev.deliveries.iter().filter(|d| d.can_edit).cloned().collect();
                             let can_reveal = ev.has_personal();
                             let event_id = ev.event_id.clone();
                             view! {

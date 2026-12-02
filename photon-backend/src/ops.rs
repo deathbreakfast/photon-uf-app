@@ -808,7 +808,7 @@ async fn delivery_rows(
             subscription_name: sub_name.unwrap_or(&h.registry_key).to_string(),
             state,
             at,
-            can_run: false,
+            can_edit: false,
         });
     }
     rows.sort_by(|a, b| a.subscription_name.cmp(&b.subscription_name));

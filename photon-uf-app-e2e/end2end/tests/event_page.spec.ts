@@ -54,7 +54,7 @@ test.describe("e2e.event_page", () => {
   test("e2e.event_page.reveal_with_a_reason_is_recorded", async ({ page }) => {
     const { fixtures } = await seedAuth(page, "viewer");
     await openEvent(page, fixtures.order_event_id);
-    // Viewers can't run subscriptions, so no Redeliver buttons.
+    // Viewers can't edit subscriptions, so no Redeliver buttons.
     await expect(byTestId(page, "photon-event-deliveries")).toBeVisible({ timeout: 60_000 });
     await expect(page.getByRole("button", { name: "Redeliver…" })).toHaveCount(0);
 

@@ -372,8 +372,8 @@ pub struct DeliveryRow {
     pub state: DeliveryState,
     /// RFC3339 time the outcome happened, where it's known.
     pub at: Option<String>,
-    /// Whether the viewer holds Run on the subscription (filled in by the server fn).
-    pub can_run: bool,
+    /// Whether the viewer holds Edit on the subscription (filled in by the server fn).
+    pub can_edit: bool,
 }
 
 /// Rows on one page of the Events list.
