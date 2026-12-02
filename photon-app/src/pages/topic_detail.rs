@@ -49,10 +49,16 @@ fn TopicNotFound(
     /// The name in the address.
     name: String,
 ) -> impl IntoView {
-    let topics = Resource::new(|| (), |()| async move { get_topics().await });
+    // Loaded in the browser after hydration, like the events toolbar's topic list, so the
+    // server render and hydration agree; the hint names the close topic once it arrives.
+    let load_topics = Action::new(|(): &()| async move { get_topics().await });
+    Effect::new(move |_| {
+        load_topics.dispatch(());
+    });
     let title = format!("No topic called {name}");
     let hint = Signal::derive(move || {
-        let names: Vec<String> = topics
+        let names: Vec<String> = load_topics
+            .value()
             .get()
             .and_then(Result::ok)
             .unwrap_or_default()

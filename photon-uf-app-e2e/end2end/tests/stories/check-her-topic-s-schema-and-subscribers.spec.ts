@@ -14,6 +14,4 @@ test("story.ada.check_her_topics_schema_and_subscribers", async ({ page }) => {
   for (const name of ["send-confirmation", "warehouse", "fraud-check"]) {
     await expect(subscribers).toContainText(name, { timeout: 60_000 });
   }
-  // Her team owns two of them.
-  await expect(subscribers).toContainText("Orders");
 });

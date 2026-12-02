@@ -20,8 +20,8 @@ use photon_app::permissions::{
     PHOTON_SUBSCRIPTION, PHOTON_SUBSCRIPTION_KIND, PHOTON_TOPIC, PHOTON_TOPIC_KIND,
 };
 use uf_product::access::{
-    owned_resource_ids, AccessEntry, AccessError, AccessView, PrincipalKind, PrincipalRef,
-    PrincipalResults, RequestId, ResourceAccessBackend, ResourceRef, Role,
+    AccessEntry, AccessError, AccessView, PrincipalKind, PrincipalRef, PrincipalResults, RequestId,
+    ResourceAccessBackend, ResourceRef, Role,
 };
 use valence::Valence;
 
@@ -95,43 +95,6 @@ impl GaugeResourceAccess {
                 })
             })
             .collect())
-    }
-
-    /// The groups among `candidates` that `actor` is in, directly or through another group.
-    async fn groups_with(
-        v: &Valence,
-        actor: &PrincipalRef,
-        candidates: Vec<PrincipalRef>,
-    ) -> Result<Vec<PrincipalRef>, AccessError> {
-        let mut found = Vec::new();
-        for group in candidates {
-            let mut queue = vec![group.id.clone()];
-            let mut seen = std::collections::HashSet::new();
-            let mut member = false;
-            while let Some(id) = queue.pop() {
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                let Some(detail) = gauge::service::get_group_detail(&id, v)
-                    .await
-                    .map_err(|e| backend_err("load group", e))?
-                else {
-                    continue;
-                };
-                for dto in detail.owner_users.iter().chain(&detail.members) {
-                    let principal = principal_from_dto(dto);
-                    if principal.key() == actor.key() {
-                        member = true;
-                    } else if principal.kind == PrincipalKind::Group {
-                        queue.push(principal.id);
-                    }
-                }
-            }
-            if member {
-                found.push(group);
-            }
-        }
-        Ok(found)
     }
 }
 
@@ -385,34 +348,35 @@ impl ResourceAccessBackend for GaugeResourceAccess {
         if kind != PHOTON_SUBSCRIPTION_KIND {
             return Ok(Vec::new());
         }
+        let v = session().await?;
+        // Gauge shows a resource's owner rows only to the owners group's own owners, and
+        // leaves group owners out of them, so a team member can't read the row that makes
+        // them an owner. Ask what the actor holds instead: Edit through any path counts,
+        // unless they are in the admin group, whose default ownership never does.
+        let admins = gauge::service::get_group_detail(self.admin_group_id, &v)
+            .await
+            .map_err(|e| backend_err("load admin group", e))?;
+        let is_admin = admins.is_some_and(|g| {
+            g.owner_users
+                .iter()
+                .chain(&g.members)
+                .any(|dto| principal_from_dto(dto).key() == actor.key())
+        });
+        if is_admin {
+            return Ok(Vec::new());
+        }
         let photon = crate::e2e_photon();
         let subs = photon_backend::ops::list_subscriptions(&photon)
             .await
             .map_err(|e| backend_err("list subscriptions", e))?;
-        let v = session().await?;
-        let mut rows = Vec::with_capacity(subs.len());
+        let mut owned = Vec::new();
         for sub in subs {
             let resource = photon_app::permissions::subscription_ref(&sub.subscription_id);
-            let entries = self.entries(&v, PHOTON_SUBSCRIPTION, &resource).await?;
-            rows.push((sub.subscription_id, entries));
-        }
-        // The actor plus every group on these rows they're in; the admin group's default
-        // ownership never counts, so it isn't a candidate.
-        let mut candidates: BTreeMap<String, PrincipalRef> = BTreeMap::new();
-        for (_, entries) in &rows {
-            for e in entries {
-                if e.principal.kind == PrincipalKind::Group && !e.default_owner {
-                    candidates.insert(e.principal.key(), e.principal.clone());
-                }
+            if actor_holds(&v, PHOTON_SUBSCRIPTION, &resource, ResourceAction::Edit).await? {
+                owned.push(sub.subscription_id);
             }
         }
-        let mut principals = vec![actor.clone()];
-        principals.extend(Self::groups_with(&v, actor, candidates.into_values().collect()).await?);
-        Ok(owned_resource_ids(
-            rows.iter()
-                .map(|(id, entries)| (id.as_str(), entries.iter())),
-            &principals,
-        ))
+        Ok(owned)
     }
 
     async fn can(&self, resource: &ResourceRef, action: &str) -> Result<bool, AccessError> {
