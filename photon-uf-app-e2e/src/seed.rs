@@ -94,8 +94,23 @@ pub async fn set_read_fault(Json(body): Json<ReadFaultRequest>) -> Json<serde_js
     Json(serde_json::json!({ "ok": true, "on": body.on }))
 }
 
-/// The list server fns the read fault breaks.
-const FAULTED_FNS: [&str; 3] = ["get_subscriptions", "get_topics", "get_events_page"];
+/// The list server fns the read fault breaks, without underscores so either URL casing
+/// matches.
+const FAULTED_FNS: [&str; 3] = ["getsubscriptions", "gettopics", "geteventspage"];
+
+/// Whether `path` is a call to one of [`FAULTED_FNS`] (`/api/get_topics123…`), not a
+/// longer name that starts the same way (`get_topic`, `get_subscription`).
+fn is_faulted_call(path: &str) -> bool {
+    let Some(endpoint) = path.strip_prefix("/api/") else {
+        return false;
+    };
+    let endpoint = endpoint.to_ascii_lowercase().replace('_', "");
+    FAULTED_FNS.iter().any(|f| {
+        endpoint
+            .strip_prefix(f)
+            .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphabetic()))
+    })
+}
 
 /// Answers a faulted list call with the error Photon gives when its store doesn't answer,
 /// encoded the way server fns send errors.
@@ -104,15 +119,7 @@ pub async fn read_fault_layer(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let path = req.uri().path().to_string();
-    let faulted = READ_FAULT.load(Ordering::SeqCst)
-        && path.starts_with("/api/")
-        && FAULTED_FNS.iter().any(|f| {
-            path.strip_prefix("/api/")
-                .and_then(|rest| rest.strip_prefix(f))
-                .is_some_and(|tail| {
-                    !tail.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                })
-        });
+    let faulted = READ_FAULT.load(Ordering::SeqCst) && is_faulted_call(&path);
     if !faulted {
         return next.run(req).await;
     }

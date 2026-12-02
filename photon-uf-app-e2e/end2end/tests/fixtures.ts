@@ -9,7 +9,11 @@ export type SeedAuthKind =
   | "unverified"
   | "viewer"
   /** Can view only the healthy ops topic and its handler. */
-  | "ops_viewer";
+  | "ops_viewer"
+  /** Kenji Watanabe, Platform ops: his team owns the failing and backlog handlers. */
+  | "kenji"
+  /** Ada Mensah, Orders: her team owns send-confirmation and warehouse. */
+  | "ada";
 
 export type SeedFixtures = {
   topic_name: string;
@@ -43,6 +47,35 @@ export async function publishEvents(page: Page, topic: string, count: number) {
   const res = await page.request.post("/api/test/publish", { data: { topic, count } });
   expect(res.ok()).toBeTruthy();
 }
+
+/**
+ * Make the Subscriptions, Topics and Events list calls fail as if the event store were down.
+ * Only calls from the browser fail (after client navigation or Try again); server renders
+ * don't. Turn it off in `afterEach`.
+ */
+export async function setReadFault(page: Page, on: boolean) {
+  const res = await page.request.post("/api/test/read-fault", { data: { on } });
+  expect(res.ok()).toBeTruthy();
+}
+
+/** A test id, skipping the `<style>` siblings some Orbital components render with it. */
+export const byTestId = (page: Page, id: string) =>
+  page.locator(`[data-testid="${id}"]:not(style)`);
+
+/** Load `path` and wait for hydration. */
+export async function open(page: Page, path: string) {
+  await page.goto(path, { waitUntil: "domcontentloaded" });
+  await waitForHydrated(page);
+}
+
+/** Navigate inside the app without a page load, so the page fetches from the browser. */
+export async function clientNavigate(page: Page, testId: string) {
+  await page.getByTestId(testId).first().click();
+}
+
+export const topicPath = (name: string) => `/photon/topics/${encodeURIComponent(name)}`;
+export const subPath = (id: string) => `/photon/subscriptions/${encodeURIComponent(id)}`;
+export const eventPath = (id: string) => `/photon/events/${encodeURIComponent(id)}`;
 
 export async function seedAuth(page: Page, auth: SeedAuthKind) {
   const res = await page.request.post("/api/test/seed-data", {
@@ -177,3 +210,32 @@ export async function expectMutationDenied(page: Page) {
 
 export const test = base;
 export { expect };
+
+/** One Subscriptions row as the list shows it. */
+export type ListedSubscription = { name: string; health: string; yours: boolean };
+
+/** The Subscriptions table's rows in order: name, health (`no-access` when hidden), Yours. */
+export async function listedSubscriptions(page: Page): Promise<ListedSubscription[]> {
+  const links = page
+    .getByTestId("photon-subscriptions-table")
+    .locator('a[href^="/photon/subscriptions/"]');
+  return links.evaluateAll((els) =>
+    els.map((el) => {
+      const row = el.closest('[role="row"], tr, li') ?? el.parentElement;
+      const badge = row?.querySelector('[data-testid="photon-health-badge"]:not(style)');
+      return {
+        name: el.textContent?.trim() ?? "",
+        health: badge?.getAttribute("data-health") ?? "no-access",
+        yours: !!row?.querySelector('[data-testid="photon-yours-badge"]:not(style)'),
+      };
+    }),
+  );
+}
+
+/** The page is no wider than the viewport (one pixel of rounding allowed). */
+export async function expectNoSideScroll(page: Page) {
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+}
