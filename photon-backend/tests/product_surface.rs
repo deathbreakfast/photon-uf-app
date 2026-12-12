@@ -175,7 +175,7 @@ fn ops_reads_gate_per_resource_happy_path() {
         ),
         (
             "redeliver_event",
-            r#"require_subscription(&subscription_id, "Run")"#,
+            r#"require_subscription(&subscription_id, "Edit")"#,
         ),
     ] {
         assert!(

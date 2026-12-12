@@ -13,7 +13,9 @@ export type SeedAuthKind =
   /** Kenji Watanabe, Platform ops: his team owns the failing and backlog handlers. */
   | "kenji"
   /** Ada Mensah, Orders: her team owns send-confirmation and warehouse. */
-  | "ada";
+  | "ada"
+  /** Can run the fixture subscription; can view its topic. */
+  | "runner";
 
 export type SeedFixtures = {
   topic_name: string;

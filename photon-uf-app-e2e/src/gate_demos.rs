@@ -22,6 +22,9 @@ pub const E2E_OPS_VIEWER_USER: &str = "user:ops_viewer";
 pub const E2E_KENJI_USER: &str = "user:kenji";
 #[cfg(feature = "ssr")]
 pub const E2E_ADA_USER: &str = "user:ada";
+#[cfg(feature = "ssr")]
+/// Can run on the fixture subscription, Can view on the fixture topic.
+pub const E2E_RUNNER_USER: &str = "user:runner";
 
 /// Session kinds for Playwright seed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +47,8 @@ pub enum E2eAuthKind {
     /// Ada Mensah, Orders: her team owns send-confirmation and warehouse, and she can view
     /// everything else.
     Ada,
+    /// Verified user with Can run on the fixture subscription and Can view on its topic.
+    Runner,
 }
 
 impl E2eAuthKind {
@@ -57,6 +62,7 @@ impl E2eAuthKind {
             Self::OpsViewer => "ops_viewer",
             Self::Kenji => "kenji",
             Self::Ada => "ada",
+            Self::Runner => "runner",
         }
     }
 
@@ -69,6 +75,7 @@ impl E2eAuthKind {
             "ops_viewer" => Self::OpsViewer,
             "kenji" => Self::Kenji,
             "ada" => Self::Ada,
+            "runner" => Self::Runner,
             _ => Self::Anonymous,
         }
     }
@@ -84,6 +91,7 @@ impl E2eAuthKind {
             Self::OpsViewer => Some(E2E_OPS_VIEWER_USER),
             Self::Kenji => Some(E2E_KENJI_USER),
             Self::Ada => Some(E2E_ADA_USER),
+            Self::Runner => Some(E2E_RUNNER_USER),
         }
     }
 
@@ -142,6 +150,14 @@ impl E2eAuthKind {
                 user_id: "ada".into(),
                 email: Some("ada@example.com".into()),
                 display_name: Some("Ada Mensah".into()),
+                avatar_url: None,
+                roles: vec!["user".into()],
+                email_verified: true,
+            }),
+            Self::Runner => AuthSession::Authenticated(AuthenticatedUser {
+                user_id: "runner".into(),
+                email: Some("runner@example.com".into()),
+                display_name: Some("Runner".into()),
                 avatar_url: None,
                 roles: vec!["user".into()],
                 email_verified: true,
