@@ -310,15 +310,17 @@ async fn reader_access(
 
 /// Names of the topics the reader can View.
 #[cfg(feature = "ssr")]
-async fn viewable_topics(photon: &photon::Photon) -> std::collections::HashSet<String> {
-    let request = RequestContexts::capture();
-    let backend = uf_product::access::use_resource_access_backend();
+async fn viewable_topics(
+    photon: &photon::Photon,
+    request: &RequestContexts,
+    backend: Option<&std::sync::Arc<dyn uf_product::access::ResourceAccessBackend>>,
+) -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
     for desc in photon.registry().iter() {
         let name = desc.topic_name.to_string();
         let resource = crate::permissions::topic_ref(&name);
         request.restore();
-        if reader_can(backend.as_ref(), &resource, "View").await {
+        if reader_can(backend, &resource, "View").await {
             names.insert(name);
         }
     }
@@ -497,7 +499,7 @@ pub async fn get_dashboard_stats() -> Result<DashboardSummary, ServerFnError> {
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
-    let viewable = viewable_topics(&photon).await;
+    let viewable = viewable_topics(&photon, &request, backend.as_ref()).await;
     let now = chrono::Utc::now();
     let mut stats = photon_backend::ops::load_dashboard_stats_at(&photon, now, stall_after)
         .await
@@ -561,10 +563,13 @@ pub async fn get_recent_events(
     /// Maximum number of recent events to return.
     limit: u32,
 ) -> Result<Vec<EventSummary>, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later.
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
-    let viewable = viewable_topics(&photon).await;
+    let viewable = viewable_topics(&photon, &request, backend.as_ref()).await;
     let events = photon_backend::ops::load_recent_events(&photon, limit)
         .await
         .map_err(|e| map_ops_err(&e))?;
@@ -964,6 +969,9 @@ pub async fn get_events(
     /// Maximum number of events to return.
     limit: u32,
 ) -> Result<Vec<EventSummary>, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later.
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
@@ -975,7 +983,7 @@ pub async fn get_events(
             .await
             .map_err(|e| map_ops_err(&e));
     }
-    let viewable = viewable_topics(&photon).await;
+    let viewable = viewable_topics(&photon, &request, backend.as_ref()).await;
     let events = photon_backend::ops::load_events(&photon, None, limit)
         .await
         .map_err(|e| map_ops_err(&e))?;
@@ -995,6 +1003,9 @@ pub async fn get_events_page(
     /// Filters, time range and page.
     query: EventsQuery,
 ) -> Result<EventsPage, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later.
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
@@ -1008,7 +1019,10 @@ pub async fn get_events_page(
             .map_err(|e| ServerFnError::new(format!("get events: {e}")))?;
         require_topic(topic, "View").await?;
     }
-    let viewable: Vec<String> = viewable_topics(&photon).await.into_iter().collect();
+    let viewable: Vec<String> = viewable_topics(&photon, &request, backend.as_ref())
+        .await
+        .into_iter()
+        .collect();
     photon_backend::ops::load_events_page(&photon, &query, &viewable, chrono::Utc::now())
         .await
         .map_err(|e| map_ops_err(&e))
