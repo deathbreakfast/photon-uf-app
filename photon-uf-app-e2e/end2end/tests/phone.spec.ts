@@ -26,8 +26,9 @@ test.describe("e2e.phone", () => {
     await seedAuth(page, "ada");
     await open(page, "/photon/subscriptions");
     await expect(page.getByTestId("photon-subscriptions-table")).toBeVisible({ timeout: 60_000 });
+    // At phone width the table renders each row as a card button, not a link.
     await expect(
-      page.getByTestId("photon-subscriptions-table").locator('a[href^="/photon/subscriptions/"]').first(),
+      page.getByTestId("photon-subscriptions-table").getByRole("button").filter({ hasText: "Health" }).first(),
     ).toBeVisible({ timeout: 60_000 });
     await expectNoSideScroll(page);
   });
