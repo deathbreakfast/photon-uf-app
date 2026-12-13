@@ -489,7 +489,11 @@ async fn action_target(
 /// reader can View at all.
 #[uf_product_macros::server]
 pub async fn get_dashboard_stats() -> Result<DashboardSummary, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later, and a View
+    // check without it fails, which counted no subscriptions on some renders.
     let stall_after = stall_after();
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
@@ -507,7 +511,7 @@ pub async fn get_dashboard_stats() -> Result<DashboardSummary, ServerFnError> {
         .map(|t| t.event_count_24h)
         .sum();
     let (subscriptions_in_full, need_attention) =
-        viewable_subscriptions(&photon, now, stall_after).await?;
+        viewable_subscriptions(&photon, now, stall_after, &request, backend.as_ref()).await?;
     stats.need_attention = need_attention;
     let topics_in_full = u32::try_from(
         topics
@@ -530,9 +534,9 @@ async fn viewable_subscriptions(
     photon: &photon::Photon,
     now: chrono::DateTime<chrono::Utc>,
     stall_after: chrono::Duration,
+    request: &RequestContexts,
+    backend: Option<&std::sync::Arc<dyn uf_product::access::ResourceAccessBackend>>,
 ) -> Result<(u32, u32), ServerFnError> {
-    let request = RequestContexts::capture();
-    let backend = uf_product::access::use_resource_access_backend();
     let subs = photon_backend::ops::list_subscriptions_at(photon, now, stall_after)
         .await
         .map_err(|e| map_ops_err(&e))?;
@@ -541,7 +545,7 @@ async fn viewable_subscriptions(
     for sub in &subs {
         let resource = crate::permissions::subscription_ref(&sub.subscription_id);
         request.restore();
-        if reader_can(backend.as_ref(), &resource, "View").await {
+        if reader_can(backend, &resource, "View").await {
             viewable = viewable.saturating_add(1);
             if photon_backend::needs_attention(sub.health) {
                 attention = attention.saturating_add(1);
