@@ -12,7 +12,7 @@ use orbital::components::{Body1, EmptyState, Link};
 use orbital::primitives::{
     Button, ButtonAppearance, DataTable, DataTableColumnDef, DataTableHeaderChromeConfig,
     DataTableRowModel, DataTableSource, DataTableToolbarConfig, Flex, FlexAlign, FlexGap,
-    ListViewConfig, PagingMode,
+    ListViewConfig, PagingMode, Timestamp,
 };
 use orbital_data::{DataRecord, DataValue};
 
@@ -93,6 +93,12 @@ pub fn EventsDataTable(
         let href = photon_backend::photon_event_path(&id);
         view! { <Link href=href>{id}</Link> }.into_any()
     });
+    let published_view = Arc::new(|record: DataRecord| {
+        let at = record
+            .get("published")
+            .map_or_else(String::new, DataValue::display_string);
+        view! { <Timestamp value=at /> }.into_any()
+    });
     let mut columns = vec![DataTableColumnDef::new("event_id", "Event")
         .with_sortable(false)
         .with_cell_view(link_view)];
@@ -102,7 +108,9 @@ pub fn EventsDataTable(
     columns.extend([
         DataTableColumnDef::new("key", "Key").with_sortable(false),
         DataTableColumnDef::new("seq", "Seq").with_sortable(false),
-        DataTableColumnDef::new("published", "Published").with_sortable(false),
+        DataTableColumnDef::new("published", "Published")
+            .with_sortable(false)
+            .with_cell_view(published_view),
     ]);
     let mut list = ListViewConfig::new("event_id");
     list.secondary_fields = vec!["topic".into(), "key".into(), "published".into()];

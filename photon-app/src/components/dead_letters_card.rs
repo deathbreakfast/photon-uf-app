@@ -10,7 +10,7 @@ use orbital::components::{
 };
 use orbital::primitives::{
     Button, ButtonAppearance, Flex, FlexGap, Link, Table, TableBody, TableCell, TableHeader,
-    TableHeaderCell, TableRow,
+    TableHeaderCell, TableRow, Timestamp,
 };
 use photon_backend::DeadLetter;
 use uf_product::access::ResourceRef;
@@ -96,7 +96,7 @@ pub fn DeadLettersCard(
                     <TableCell>{l.seq}</TableCell>
                     <TableCell>{l.error}</TableCell>
                     <TableCell>{l.attempt}</TableCell>
-                    <TableCell>{l.recorded_at}</TableCell>
+                    <TableCell><Timestamp value=l.recorded_at /></TableCell>
                     <TableCell>{redeliver}</TableCell>
                 </TableRow>
             }

@@ -12,13 +12,13 @@ use orbital::primitives::{
 };
 
 use crate::components::{
-    server_fn_error_bar, server_fn_error_or_denied, DeniedAction, EventsBrowser, PublishTestDialog,
-    ResourceTabs, SubscribersCard, TopicSchemaCard, TopicSchemaCardSkeleton,
-    TopicSubscriptionsTable, TopicSubscriptionsTableSkeleton,
+    server_fn_error_bar, server_fn_error_or_denied, topic_hint, DeniedAction, EventsBrowser,
+    NotFoundCard, PublishTestDialog, ResourceTabs, SubscribersCard, TopicSchemaCard,
+    TopicSchemaCardSkeleton, TopicSubscriptionsTable, TopicSubscriptionsTableSkeleton,
 };
 use crate::pages::topics::key_words;
 use crate::permissions::topic_ref;
-use crate::server::{get_subscriptions, get_topic, TopicRow};
+use crate::server::{get_subscriptions, get_topic, get_topics, TopicRow};
 
 /// The line under the title: "Owner: Orders · 318 events in 24 h".
 #[must_use]
@@ -45,6 +45,41 @@ pub fn no_events_line(last_event_at: Option<&str>) -> String {
             )
         },
     )
+}
+
+/// "No topic called order.created", naming the topic the reader likely meant once the topic
+/// names load, and Back to Topics.
+#[component]
+fn TopicNotFound(
+    /// The name in the address.
+    name: String,
+) -> impl IntoView {
+    // Loaded in the browser after hydration, like the events toolbar's topic list, so the
+    // server render and hydration agree; the hint names the close topic once it arrives.
+    let load_topics = Action::new(|(): &()| async move { get_topics().await });
+    Effect::new(move |_| {
+        load_topics.dispatch(());
+    });
+    let title = format!("No topic called {name}");
+    let hint = Signal::derive(move || {
+        let names: Vec<String> = load_topics
+            .value()
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.topic.topic_name)
+            .collect();
+        topic_hint(&name, &names)
+    });
+    view! {
+        <NotFoundCard
+            title=title
+            hint=hint
+            action="Back to Topics"
+            href=crate::paths::TOPICS.to_string()
+        />
+    }
 }
 
 /// Publish test event for readers with Run; disabled, with a way to ask, for readers who
@@ -178,7 +213,7 @@ pub fn PhotonTopicDetailPage() -> impl IntoView {
                                                 <TopicSchemaCard schema_json=row.topic.schema_json />
                                             }.into_any()
                                         }
-                                        Some(Ok(None)) => view! { <MessageBar intent=MessageBarIntent::Warning>"Topic not found"</MessageBar> }.into_any(),
+                                        Some(Ok(None)) => view! { <TopicNotFound name=topic_name() /> }.into_any(),
                                         Some(Err(e)) => server_fn_error_or_denied(&e, "see this topic's schema and events"),
                                         None => view! { <TopicSchemaCardSkeleton /> }.into_any(),
                                     }}

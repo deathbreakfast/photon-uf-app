@@ -12,7 +12,7 @@ use orbital::primitives::{
 };
 use photon_backend::SubscriptionSummary;
 
-use crate::components::{server_fn_error_bar, ActionNotice};
+use crate::components::{server_fn_action_error_bar, ActionNotice};
 use crate::server::{pause_subscription, resume_subscription};
 
 /// "within the 7 days retention" when the backend bounds retention.
@@ -114,7 +114,7 @@ pub fn PauseDialog(
                         <Flex vertical=true gap=FlexGap::Medium>
                             <Body1>{body}</Body1>
                             <Caption1>"Recorded with your name."</Caption1>
-                            {move || error.get().map(|e| server_fn_error_bar(&e))}
+                            {move || error.get().map(|e| server_fn_action_error_bar(&e, if resuming { "resume" } else { "pause" }))}
                         </Flex>
                     </DialogContent>
                     <DialogActions>

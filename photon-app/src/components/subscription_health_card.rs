@@ -6,7 +6,7 @@ use orbital::components::{
     AutoGrid, Caption1, Card, CardContent, CardHeader, Skeleton, SkeletonItem, StatCard,
     StatCardVariant, Subtitle2,
 };
-use orbital::primitives::{Flex, FlexGap, MessageBar, MessageBarIntent};
+use orbital::primitives::{Flex, FlexGap, MessageBar, MessageBarIntent, Timestamp, TimestampStyle};
 use photon_backend::{SubscriptionHealth, SubscriptionSummary};
 
 use crate::components::SubscriptionHealthBadge;
@@ -28,34 +28,43 @@ fn oldest_value(sub: &SubscriptionSummary) -> String {
     }
 }
 
-/// The last error's line: the text, then which event failed and when it runs again.
+/// The last error's line: the text, then which event failed and how often. The instant
+/// (the next retry, or when it last failed) is drawn after this as a Timestamp.
 #[must_use]
 pub fn last_error_text(
     sub: &SubscriptionSummary,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Option<String> {
+) -> Option<(String, Option<(&'static str, String)>)> {
     let error = sub.last_error.as_ref()?;
-    let tail = sub.retrying.as_ref().map_or_else(
-        || {
-            sub.last_error_at.as_deref().map_or_else(String::new, |at| {
-                format!(" Last failed at {}.", photon_backend::clock_words(at, now))
-            })
-        },
-        |r| {
-            let failed = r.attempt.saturating_sub(1).max(1);
-            let times = if failed == 1 {
-                "once".to_string()
-            } else {
-                format!("{failed} times")
-            };
-            format!(
-                " Event {} failed {times}; the next retry is at {}.",
-                r.event_id,
-                photon_backend::clock_words(&r.next_retry_at, now)
-            )
-        },
-    );
-    Some(format!("{error}{tail}"))
+    let Some(r) = sub.retrying.as_ref() else {
+        let at = sub.last_error_at.clone().map(|at| (" Last failed at ", at));
+        return Some((error.clone(), at));
+    };
+    let failed = r.attempt.saturating_sub(1).max(1);
+    let times = if failed == 1 {
+        "once".to_string()
+    } else {
+        format!("{failed} times")
+    };
+    Some((
+        format!("{error} Event {} failed {times};", r.event_id),
+        Some((" the next retry is at ", r.next_retry_at.clone())),
+    ))
+}
+
+/// "38 min ago" for the Last handled stat; the exact time sits under it as a Timestamp.
+fn handled_ago(at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> String {
+    at.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map_or_else(
+            || "Never".to_string(),
+            |at| {
+                let secs = (now - at.with_timezone(&chrono::Utc)).num_seconds();
+                if secs < 60 {
+                    "Just now".to_string()
+                } else {
+                    format!("{} ago", photon_backend::duration_words(secs))
+                }
+            },
+        )
 }
 
 /// Badge and sentence, then Events waiting, Oldest has waited, Last handled and Failed in
@@ -72,11 +81,9 @@ pub fn SubscriptionHealthCard(
     );
     let waiting_variant = behind.then_some(StatCardVariant::Warning);
     let failed_variant = (sub.failures_24h > 0).then_some(StatCardVariant::Danger);
-    let last_handled = sub.last_handled_at.as_deref().map_or_else(
-        || "Never".to_string(),
-        |at| photon_backend::clock_words(at, now),
-    );
-    let error = last_error_text(&sub, now);
+    let last_handled = handled_ago(sub.last_handled_at.as_deref(), now);
+    let handled_at = sub.last_handled_at.clone();
+    let error = last_error_text(&sub);
 
     view! {
         <div data-testid="photon-subscription-health">
@@ -93,12 +100,17 @@ pub fn SubscriptionHealthCard(
                         <AutoGrid min="160px">
                             <StatCard label=STAT_LABELS[0] value=sub.waiting.to_string() variant=waiting_variant.unwrap_or_default() attr:data-testid="photon-stat-waiting" />
                             <StatCard label=STAT_LABELS[1] value=oldest_value(&sub) attr:data-testid="photon-stat-oldest" />
-                            <StatCard label=STAT_LABELS[2] value=last_handled attr:data-testid="photon-stat-last-handled" />
+                            <StatCard label=STAT_LABELS[2] value=last_handled attr:data-testid="photon-stat-last-handled">
+                                {handled_at.map(|at| view! { <Timestamp value=at /> })}
+                            </StatCard>
                             <StatCard label=STAT_LABELS[3] value=sub.failures_24h.to_string() variant=failed_variant.unwrap_or_default() attr:data-testid="photon-stat-failed" />
                         </AutoGrid>
-                        {error.map(|text| view! {
+                        {error.map(|(text, at)| view! {
                             <MessageBar intent=MessageBarIntent::Error attr:data-testid="photon-subscription-last-error">
                                 {text}
+                                {at.map(|(lead, at)| view! {
+                                    {lead}<Timestamp value=at style=TimestampStyle::Time />"."
+                                })}
                             </MessageBar>
                         })}
                     </Flex>
@@ -163,8 +175,11 @@ mod tests {
             ..SubscriptionSummary::default()
         };
         assert_eq!(
-            last_error_text(&sub, now()).as_deref(),
-            Some("SMTP relay refused the connection. Event ev-9 failed 3 times; the next retry is at 08:16.")
+            last_error_text(&sub),
+            Some((
+                "SMTP relay refused the connection. Event ev-9 failed 3 times;".to_string(),
+                Some((" the next retry is at ", "2026-11-28T08:16:00Z".to_string()))
+            ))
         );
     }
 
@@ -176,13 +191,23 @@ mod tests {
             ..SubscriptionSummary::default()
         };
         assert_eq!(
-            last_error_text(&sub, now()).as_deref(),
-            Some("boom Last failed at 08:10.")
+            last_error_text(&sub),
+            Some((
+                "boom".to_string(),
+                Some((" Last failed at ", "2026-11-28T08:10:00Z".to_string()))
+            ))
         );
+        assert_eq!(last_error_text(&SubscriptionSummary::default()), None);
+    }
+
+    #[test]
+    fn last_handled_reads_as_how_long_ago() {
         assert_eq!(
-            last_error_text(&SubscriptionSummary::default(), now()),
-            None
+            handled_ago(Some("2026-11-28T07:36:00Z"), now()),
+            "38 min ago"
         );
+        assert_eq!(handled_ago(Some("2026-11-28T08:13:30Z"), now()), "Just now");
+        assert_eq!(handled_ago(None, now()), "Never");
     }
 
     #[test]

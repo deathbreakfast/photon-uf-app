@@ -19,6 +19,10 @@ pub const E2E_VIEWER_USER: &str = "user:viewer";
 #[cfg(feature = "ssr")]
 pub const E2E_OPS_VIEWER_USER: &str = "user:ops_viewer";
 #[cfg(feature = "ssr")]
+pub const E2E_KENJI_USER: &str = "user:kenji";
+#[cfg(feature = "ssr")]
+pub const E2E_ADA_USER: &str = "user:ada";
+#[cfg(feature = "ssr")]
 /// Can run on the fixture subscription, Can view on the fixture topic.
 pub const E2E_RUNNER_USER: &str = "user:runner";
 
@@ -37,6 +41,12 @@ pub enum E2eAuthKind {
     Viewer,
     /// Verified user with Can view on the healthy ops topic and its handler only.
     OpsViewer,
+    /// Kenji Watanabe, Platform ops: his team owns the failing and backlog handlers, and he
+    /// can view everything else.
+    Kenji,
+    /// Ada Mensah, Orders: her team owns send-confirmation and warehouse, and she can view
+    /// everything else.
+    Ada,
     /// Verified user with Can run on the fixture subscription and Can view on its topic.
     Runner,
 }
@@ -50,6 +60,8 @@ impl E2eAuthKind {
             Self::Unverified => "unverified",
             Self::Viewer => "viewer",
             Self::OpsViewer => "ops_viewer",
+            Self::Kenji => "kenji",
+            Self::Ada => "ada",
             Self::Runner => "runner",
         }
     }
@@ -61,6 +73,8 @@ impl E2eAuthKind {
             "unverified" | "authenticated_unverified" => Self::Unverified,
             "viewer" => Self::Viewer,
             "ops_viewer" => Self::OpsViewer,
+            "kenji" => Self::Kenji,
+            "ada" => Self::Ada,
             "runner" => Self::Runner,
             _ => Self::Anonymous,
         }
@@ -75,6 +89,8 @@ impl E2eAuthKind {
             Self::Unverified => Some(E2E_UNVERIFIED_USER),
             Self::Viewer => Some(E2E_VIEWER_USER),
             Self::OpsViewer => Some(E2E_OPS_VIEWER_USER),
+            Self::Kenji => Some(E2E_KENJI_USER),
+            Self::Ada => Some(E2E_ADA_USER),
             Self::Runner => Some(E2E_RUNNER_USER),
         }
     }
@@ -118,6 +134,22 @@ impl E2eAuthKind {
                 user_id: "ops_viewer".into(),
                 email: Some("ops_viewer@example.com".into()),
                 display_name: Some("Ops viewer".into()),
+                avatar_url: None,
+                roles: vec!["user".into()],
+                email_verified: true,
+            }),
+            Self::Kenji => AuthSession::Authenticated(AuthenticatedUser {
+                user_id: "kenji".into(),
+                email: Some("kenji@example.com".into()),
+                display_name: Some("Kenji Watanabe".into()),
+                avatar_url: None,
+                roles: vec!["user".into()],
+                email_verified: true,
+            }),
+            Self::Ada => AuthSession::Authenticated(AuthenticatedUser {
+                user_id: "ada".into(),
+                email: Some("ada@example.com".into()),
+                display_name: Some("Ada Mensah".into()),
                 avatar_url: None,
                 roles: vec!["user".into()],
                 email_verified: true,

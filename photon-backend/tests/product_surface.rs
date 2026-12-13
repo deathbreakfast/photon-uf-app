@@ -190,7 +190,7 @@ fn ops_reads_gate_per_resource_happy_path() {
         "get_events_page",
     ] {
         assert!(
-            server_fn_body(&server, fn_name).contains("viewable_topics(&photon)"),
+            server_fn_body(&server, fn_name).contains("viewable_topics(&photon, &request,"),
             "`{fn_name}` must keep only topics the reader can View"
         );
     }

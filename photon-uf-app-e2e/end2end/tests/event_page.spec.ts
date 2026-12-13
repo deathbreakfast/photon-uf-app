@@ -122,7 +122,10 @@ test.describe("e2e.event_page", () => {
     await seedAuth(page, "admin");
     await openEvent(page, "ev-mistyped-0000");
     const missing = byTestId(page, "photon-event-not-found");
-    await expect(missing).toContainText("No event with this id", { timeout: 60_000 });
+    await expect(missing).toContainText("No event with id ev-mistyped-0000", { timeout: 60_000 });
+    await expect(missing).toContainText(
+      "The id may be mistyped. Event ids older than the retention are gone for good.",
+    );
     await missing.getByRole("button", { name: "Search events" }).click();
     await expect(page).toHaveURL(/\/photon\/events$/);
   });

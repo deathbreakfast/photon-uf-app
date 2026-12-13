@@ -11,13 +11,15 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate, use_query_map};
 use leptos_router::NavigateOptions;
 use orbital::components::{Body1, Caption1, Link, Pagination, PaginationConfig};
-use orbital::primitives::{DatetimeTimezone, Flex, FlexAlign, FlexGap, FlexJustify, FlexWrap};
+use orbital::primitives::{
+    DatetimeTimezone, Flex, FlexAlign, FlexGap, FlexJustify, FlexWrap, Timestamp,
+};
 use orbital_base_components::OrbitalDateTime;
 
 use crate::components::event_filter_toolbar::{EventFilterToolbar, EventFilters};
 use crate::components::events_data_table::{events_empty_state, EventsDataTable};
-use crate::components::server_fn_error_or_denied;
 use crate::components::skeletons::{SkeletonColumn, TableSkeleton};
+use crate::components::{server_fn_error_or_denied, ListLoadError};
 use crate::server::{
     get_events_page, get_topics, EventSummary, EventsPage, EventsQuery, EventsRange, TopicRow,
     EVENTS_PAGE_SIZE,
@@ -254,7 +256,17 @@ pub fn EventsBrowser(
                             </Flex>
                         }.into_any()
                     }
-                    Err(e) => server_fn_error_or_denied(&e, "see this topic's events"),
+                    Err(e) if crate::permissions::denied_resource(&e.to_string()).is_some() => {
+                        server_fn_error_or_denied(&e, "see this topic's events")
+                    }
+                    Err(e) => view! {
+                        <ListLoadError
+                            what="events"
+                            error=e
+                            on_retry=Callback::new(move |()| events_res.refetch())
+                        />
+                    }
+                    .into_any(),
                 })}
             </Suspense>
         </Flex>
@@ -389,7 +401,7 @@ pub fn EventsTable(
                                 })}
                                 {show_key.then(|| view! { <TableCell>{key}</TableCell> })}
                                 {show_seq.then(|| view! { <TableCell>{e.seq}</TableCell> })}
-                                {show_created.then(|| view! { <TableCell>{created}</TableCell> })}
+                                {show_created.then(|| view! { <TableCell><Timestamp value=created /></TableCell> })}
                             </TableRow>
                         }
                     }

@@ -33,6 +33,9 @@ test.describe("e2e.subs", () => {
     await expect(page.getByTestId("photon-subscription-detail")).toBeVisible({
       timeout: 60_000,
     });
-    await expect(page.getByText("Subscription not found")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("photon-not-found-title")).toContainText(
+      "No subscription called __photon_e2e_no_such_sub__",
+      { timeout: 60_000 },
+    );
   });
 });

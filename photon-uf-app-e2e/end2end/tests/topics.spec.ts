@@ -174,6 +174,9 @@ test.describe("e2e.topics", () => {
     await seedAuth(page, "admin");
     await open(page, "/photon/topics/__photon_e2e_no_such_topic__");
     await expect(page.getByTestId("photon-topic-detail")).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText("Topic not found")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("photon-not-found-title")).toContainText(
+      "No topic called __photon_e2e_no_such_topic__",
+      { timeout: 60_000 },
+    );
   });
 });

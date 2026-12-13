@@ -73,19 +73,22 @@
 //!
 //! ```rust,ignore
 //! use photon_app::{
-//!     PhotonDashboardPage, get_dashboard_stats, get_recent_events, DashboardStats,
+//!     PhotonDashboardPage, get_dashboard_stats, get_recent_events, DashboardSummary,
 //! };
 //!
 //! // PhotonDashboardPage calls these on each SSR render:
-//! let stats: DashboardStats = get_dashboard_stats().await?;
-//! assert_eq!(stats.topic_count, 3);
-//! assert_eq!(stats.event_count_24h, 12);
+//! let summary: DashboardSummary = get_dashboard_stats().await?;
+//! assert_eq!(summary.stats.topic_count, 3);
+//! assert_eq!(summary.stats.event_count_24h, 12);
+//! assert!(summary.topics_in_full <= summary.stats.topic_count);
 //!
 //! let recent = get_recent_events(20).await?;
 //! assert!(recent.len() <= 20);
 //! ```
 //!
-//! On success `stats` carries `topic_count`, `subscription_count`, and `event_count_24h`;
+//! On success `summary.stats` carries `topic_count`, `subscription_count`, and
+//! `event_count_24h`, and `topics_in_full` / `subscriptions_in_full` count what the reader can
+//! View (the page says "You can see 0 of 6 subscriptions…" when that's not everything);
 //! `recent` holds preview rows for the dashboard table. Blank or unsafe path ids are
 //! rejected by `photon_backend::validate_*` before Photon IO.
 //!
@@ -115,8 +118,9 @@
 //!
 //! On success the index returns sorted [`TopicRow`]s (topics the reader holds nothing on carry
 //! only their name and "No access") and detail resolves one topic when the reader has View on
-//! it, or fails with a permission-denied error. Oversized or path-unsafe names fail validation
-//! before registry lookup.
+//! it, or fails with a permission-denied error. A name Photon doesn't know returns `Ok(None)`,
+//! and the page shows "No topic called …" with Back to Topics. Oversized or path-unsafe names
+//! fail validation before registry lookup.
 //!
 //! ## Browse subscriptions
 //!
@@ -146,8 +150,9 @@
 //! ```
 //!
 //! On success the index lists [`SubscriptionRow`]s from the admin snapshot and detail resolves
-//! one handler when the reader has View on it, or errors when the id is unknown or denied. Blank or slash-containing ids are
-//! rejected before lookup.
+//! one handler when the reader has View on it, or fails with a permission-denied error. An id
+//! Photon doesn't know returns `Ok(None)`, and the page shows "No subscription called …" with
+//! Back to Subscriptions. Blank or slash-containing ids are rejected before lookup.
 //!
 //! ## Browse events
 //!
@@ -173,7 +178,7 @@
 //! real values after View on the topic and a reason, and records the reveal in the topic's
 //! reveal log ([`get_reveal_log`], owners only). An event whose payload has expired keeps its
 //! metadata (`transport_expired`) when the dead-letter queue still knows it; an unknown id
-//! returns `None`. [`redeliver_event`] sends one event to one subscription again.
+//! returns `Ok(None)`, and the page says so with Search events. [`redeliver_event`] sends one event to one subscription again.
 //!
 //! ## Feature flags
 //!
@@ -223,6 +228,8 @@ use leptos_router::{
 use uf_product_macros::uf_app;
 
 mod components;
+/// Server errors as a title and a sentence for the screen.
+pub mod errors;
 mod hydration;
 mod layout;
 mod lazy_routes;
@@ -267,8 +274,8 @@ pub use server::{
     get_subscription, get_subscriptions, get_topic, get_topics, get_waiting_events,
     pause_subscription, redeliver_event, replay_preview, replay_subscription, resume_subscription,
     retry_subscription_now, reveal_event_fields, skip_subscription_to_latest, DashboardStats,
-    EventDetail, EventSummary, EventsPage, EventsQuery, StallAfter, SubscriptionRow,
-    SubscriptionSummary, TopicRow, TopicSummary, PHOTON_ADMIN_PERMISSION,
+    DashboardSummary, EventDetail, EventSummary, EventsPage, EventsQuery, StallAfter,
+    SubscriptionRow, SubscriptionSummary, TopicRow, TopicSummary, PHOTON_ADMIN_PERMISSION,
 };
 
 uf_app! {

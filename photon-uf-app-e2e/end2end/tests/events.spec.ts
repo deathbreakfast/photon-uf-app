@@ -37,7 +37,10 @@ test.describe("e2e.events", () => {
     });
     await waitForHydrated(page);
     await expect(page.getByTestId("photon-event-detail")).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText("No event with this id")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("photon-not-found-title")).toContainText(
+      "No event with id __photon_e2e_no_such_event__",
+      { timeout: 60_000 },
+    );
   });
 });
 

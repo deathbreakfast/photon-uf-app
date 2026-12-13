@@ -1,4 +1,4 @@
-//! Tinted badge with a subscription's health word.
+//! Tinted badges for a subscription: its health word, and Yours.
 
 use leptos::prelude::*;
 use orbital::primitives::{Badge, BadgeAppearance, BadgeColor};
@@ -31,6 +31,20 @@ pub fn SubscriptionHealthBadge(
             attr:data-health=health.query_key()
         >
             {health.label()}
+        </Badge>
+    }
+}
+
+/// "Yours" next to a subscription the reader's teams own or can edit.
+#[component]
+pub fn YoursBadge() -> impl IntoView {
+    view! {
+        <Badge
+            appearance=BadgeAppearance::Tint
+            color=BadgeColor::Brand
+            attr:data-testid="photon-yours-badge"
+        >
+            "Yours"
         </Badge>
     }
 }

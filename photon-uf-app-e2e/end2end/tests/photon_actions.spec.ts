@@ -64,7 +64,8 @@ test.describe("e2e.photon_actions", () => {
     await expect(dialog).toContainText("Its checkpoint stays where it is");
     await dialog.getByTestId("photon-dead-letter-redeliver-confirm").click();
     // The fixture handler fails every event, so the redelivery fails and is dead-lettered again.
-    await expect(dialog).toContainText("Failed to redeliver event", { timeout: 30_000 });
+    // The dialog stays open with the error in plain words (no raw server text).
+    await expect(dialog.locator(`[data-testid="photon-error-bar"]:not(style)`)).toBeVisible({ timeout: 30_000 });
 
     await expect
       .poll(

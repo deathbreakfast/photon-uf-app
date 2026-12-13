@@ -4,7 +4,7 @@
 //! subscriptions. Every call runs as the session actor (`Higgs::from_request`); nothing
 //! elevates to System. Gauge's own implementation of this backend will replace it once it
 //! ships, so this one covers what the Photon pages and specs use: checks, the Access card
-//! view, role changes, group search and access requests.
+//! view, role changes, group search, access requests and the "yours first" ownership read.
 
 use std::collections::BTreeMap;
 
@@ -33,6 +33,68 @@ pub struct GaugeResourceAccess {
 impl GaugeResourceAccess {
     pub const fn new(admin_group_id: &'static str) -> Self {
         Self { admin_group_id }
+    }
+
+    /// Who holds what on one resource, as `v` may read it.
+    async fn entries(
+        &self,
+        v: &Valence,
+        kind: ResourceKindDescriptor,
+        resource: &ResourceRef,
+    ) -> Result<Vec<AccessEntry>, AccessError> {
+        // Grants per principal. Gauge fills the allow lists only for maintainers, so other
+        // readers see their own role and an empty table.
+        let owners = owners_group_id(kind, &resource.id);
+        let mut grants: BTreeMap<String, (PrincipalRef, Vec<ResourceAction>, bool)> =
+            BTreeMap::new();
+        for action in kind.actions {
+            let record = permission_record_id(kind, &resource.id, *action);
+            let detail = gauge::service::get_permission_detail(&record, v)
+                .await
+                .map_err(|e| backend_err("load access", e))?;
+            for dto in detail.map(|d| d.allow_list).unwrap_or_default() {
+                if dto.kind == GaugeKind::Group && dto.id == owners {
+                    continue;
+                }
+                let principal = principal_from_dto(&dto);
+                grants
+                    .entry(principal.key())
+                    .or_insert_with(|| (principal, Vec::new(), false))
+                    .1
+                    .push(*action);
+            }
+        }
+        if let Some(group) = gauge::service::get_group_detail(&owners, v)
+            .await
+            .map_err(|e| backend_err("load owners", e))?
+        {
+            for dto in group.owner_users.iter().chain(&group.members) {
+                let principal = principal_from_dto(dto);
+                grants
+                    .entry(principal.key())
+                    .or_insert_with(|| (principal, Vec::new(), false))
+                    .2 = true;
+            }
+        }
+
+        Ok(grants
+            .into_values()
+            .filter_map(|(principal, actions, owner)| {
+                let role = if owner {
+                    Role::Owner
+                } else {
+                    role_from_grants(kind, &actions)?
+                };
+                let default_owner =
+                    principal.kind == PrincipalKind::Group && principal.id == self.admin_group_id;
+                Some(AccessEntry {
+                    principal,
+                    role,
+                    default_owner,
+                    umbrella: false,
+                })
+            })
+            .collect())
     }
 }
 
@@ -161,59 +223,7 @@ impl ResourceAccessBackend for GaugeResourceAccess {
             }
         }
 
-        // Grants per principal. Gauge fills the allow lists only for maintainers, so other
-        // readers see their own role and an empty table.
-        let owners = owners_group_id(kind, &resource.id);
-        let mut grants: BTreeMap<String, (PrincipalRef, Vec<ResourceAction>, bool)> =
-            BTreeMap::new();
-        for action in kind.actions {
-            let record = permission_record_id(kind, &resource.id, *action);
-            let detail = gauge::service::get_permission_detail(&record, &v)
-                .await
-                .map_err(|e| backend_err("load access", e))?;
-            for dto in detail.map(|d| d.allow_list).unwrap_or_default() {
-                if dto.kind == GaugeKind::Group && dto.id == owners {
-                    continue;
-                }
-                let principal = principal_from_dto(&dto);
-                grants
-                    .entry(principal.key())
-                    .or_insert_with(|| (principal, Vec::new(), false))
-                    .1
-                    .push(*action);
-            }
-        }
-        if let Some(group) = gauge::service::get_group_detail(&owners, &v)
-            .await
-            .map_err(|e| backend_err("load owners", e))?
-        {
-            for dto in group.owner_users.iter().chain(&group.members) {
-                let principal = principal_from_dto(dto);
-                grants
-                    .entry(principal.key())
-                    .or_insert_with(|| (principal, Vec::new(), false))
-                    .2 = true;
-            }
-        }
-
-        let entries = grants
-            .into_values()
-            .filter_map(|(principal, actions, owner)| {
-                let role = if owner {
-                    Role::Owner
-                } else {
-                    role_from_grants(kind, &actions)?
-                };
-                let default_owner =
-                    principal.kind == PrincipalKind::Group && principal.id == self.admin_group_id;
-                Some(AccessEntry {
-                    principal,
-                    role,
-                    default_owner,
-                    umbrella: false,
-                })
-            })
-            .collect();
+        let entries = self.entries(&v, kind, resource).await?;
 
         Ok(AccessView {
             entries,
@@ -223,6 +233,7 @@ impl ResourceAccessBackend for GaugeResourceAccess {
                 .collect(),
             viewer_role: role_from_grants(kind, &held),
             can_maintain: held.contains(&ResourceAction::Maintain),
+            pending_request: None,
         })
     }
 
@@ -332,6 +343,41 @@ impl ResourceAccessBackend for GaugeResourceAccess {
         first
             .map(RequestId)
             .ok_or_else(|| backend_err("send the request", "you already have this access"))
+    }
+
+    async fn owned_by(&self, actor: &PrincipalRef, kind: &str) -> Result<Vec<String>, AccessError> {
+        if kind != PHOTON_SUBSCRIPTION_KIND {
+            return Ok(Vec::new());
+        }
+        let v = session().await?;
+        // Gauge shows a resource's owner rows only to the owners group's own owners, and
+        // leaves group owners out of them, so a team member can't read the row that makes
+        // them an owner. Ask what the actor holds instead: Edit through any path counts,
+        // unless they are in the admin group, whose default ownership never does.
+        let admins = gauge::service::get_group_detail(self.admin_group_id, &v)
+            .await
+            .map_err(|e| backend_err("load admin group", e))?;
+        let is_admin = admins.is_some_and(|g| {
+            g.owner_users
+                .iter()
+                .chain(&g.members)
+                .any(|dto| principal_from_dto(dto).key() == actor.key())
+        });
+        if is_admin {
+            return Ok(Vec::new());
+        }
+        let photon = crate::e2e_photon();
+        let subs = photon_backend::ops::list_subscriptions(&photon)
+            .await
+            .map_err(|e| backend_err("list subscriptions", e))?;
+        let mut owned = Vec::new();
+        for sub in subs {
+            let resource = photon_app::permissions::subscription_ref(&sub.subscription_id);
+            if actor_holds(&v, PHOTON_SUBSCRIPTION, &resource, ResourceAction::Edit).await? {
+                owned.push(sub.subscription_id);
+            }
+        }
+        Ok(owned)
     }
 
     async fn can(&self, resource: &ResourceRef, action: &str) -> Result<bool, AccessError> {
