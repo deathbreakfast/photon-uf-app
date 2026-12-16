@@ -8,7 +8,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use photon::{
@@ -16,11 +16,11 @@ use photon::{
     TransportCrypto,
 };
 use photon_backend::ops::{
-    list_subscriptions, load_dashboard_stats, load_event, load_events, load_events_page,
-    load_recent_events, load_subscription, load_topic, load_topics, load_waiting_events,
-    pause_subscription, redeliver_event, replay_preview, replay_subscription, require_photon,
-    require_photon_admin, require_session_user, resume_subscription, reveal_event,
-    skip_subscription_to_latest, OpsError,
+    list_subscriptions, load_dashboard_stats, load_dead_letters, load_event, load_events,
+    load_events_page, load_recent_events, load_subscription, load_topic, load_topics,
+    load_waiting_events, pause_subscription, publish_test_event, redeliver_event, replay_preview,
+    replay_subscription, require_photon, require_photon_admin, require_session_user,
+    resume_subscription, reveal_event, skip_subscription_to_latest, OpsError,
 };
 use photon_backend::{
     DeliveryState, EventsQuery, EventsRange, PublishedBy, ReplayPoint, SubscriptionHealth,
@@ -243,6 +243,25 @@ async fn on_ops_control(actor: Box<dyn Actor>, event: OpsControlEvent) -> photon
     Ok(())
 }
 
+const DLQ_TOPIC: &str = "test.photon.ops.dlq";
+/// Cleared after the first delivery fails, so a redelivery succeeds.
+static DLQ_FAIL_NEXT: AtomicBool = AtomicBool::new(true);
+
+#[topic(name = "test.photon.ops.dlq")]
+pub struct OpsDlqEvent {
+    pub n: u32,
+}
+
+#[subscribe(topic = "test.photon.ops.dlq", durable = "ops-dlq-handler")]
+#[allow(clippy::unused_async)]
+async fn on_ops_dlq(actor: Box<dyn Actor>, event: OpsDlqEvent) -> photon::Result<()> {
+    let _ = (actor, event);
+    if DLQ_FAIL_NEXT.swap(false, Ordering::SeqCst) {
+        return Err(photon::PhotonError::Internal("first delivery fails".into()));
+    }
+    Ok(())
+}
+
 fn ensure_transport_key() {
     if std::env::var_os("PHOTON_TRANSPORT_KEY").is_none() {
         // SAFETY: test process boot only.
@@ -301,6 +320,18 @@ async fn shared_photon() -> Arc<Photon> {
                     HANDLER_HITS.load(Ordering::SeqCst) >= 1,
                     "durable handler must run"
                 );
+
+                // One event dead-letters on the DLQ handler before any test reads it.
+                OpsDlqEvent { n: 1 }
+                    .publish()
+                    .await
+                    .expect("publish dlq event");
+                for _ in 0..50 {
+                    if !photon.dlq_records(Some("ops-dlq-handler"), 1).is_empty() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
                 Arc::new(photon)
             })
         })
@@ -731,4 +762,56 @@ async fn integ_subscription_control_round_trip() {
 
     let missing = pause_subscription(&photon, "no-such-handler", "contract").await;
     assert_eq!(missing, Err(OpsError::SubscriptionNotFound));
+}
+
+#[tokio::test]
+async fn integ_dead_letters_and_redeliver() {
+    let photon = shared_photon().await;
+    let id = format!("{DLQ_TOPIC}:ops-dlq-handler");
+
+    // shared_photon dead-lettered one event on this handler.
+    let letters = load_dead_letters(&photon, &id, 10)
+        .await
+        .expect("dead letters");
+    assert_eq!(letters.len(), 1, "first delivery dead-letters: {letters:?}");
+    assert!(letters[0].error.contains("first delivery fails"));
+
+    redeliver_event(&photon, &letters[0].event_id, &id, "contract")
+        .await
+        .expect("redeliver succeeds now the handler passes");
+    let after = load_dead_letters(&photon, &id, 10)
+        .await
+        .expect("dead letters");
+    assert_eq!(after.len(), 1, "a passing redelivery adds no dead letter");
+
+    let missing = redeliver_event(&photon, "no-such-event-id", &id, "contract").await;
+    assert!(matches!(missing, Err(OpsError::PhotonIo { .. })));
+    let blank = redeliver_event(&photon, " ", &id, "contract").await;
+    assert!(matches!(blank, Err(OpsError::InvalidId(_))));
+    let unknown = load_dead_letters(&photon, "no-such-handler", 10).await;
+    assert_eq!(unknown, Err(OpsError::SubscriptionNotFound));
+}
+
+#[tokio::test]
+async fn integ_publish_test_event() {
+    let photon = shared_photon().await;
+    let actor = || serde_json::json!({ "User": { "user_id": "tester" } });
+    // The contract topic's handler accepts only value 42, and the control test counts its
+    // own topic's events, so publish what the seeded handler expects.
+    let event_id = publish_test_event(&photon, TOPIC, Some(" k-1 "), r#"{"value": 42}"#, actor())
+        .await
+        .expect("publish test event");
+    let detail = load_event(&photon, &event_id)
+        .await
+        .expect("detail")
+        .expect("event exists");
+    assert_eq!(detail.topic_name, TOPIC);
+    assert_eq!(detail.topic_key.as_deref(), Some("k-1"));
+    // Published as the person, never as System.
+    assert_eq!(detail.published_by, PublishedBy::Person);
+
+    let unknown = publish_test_event(&photon, "test.photon.ops.missing", None, "{}", actor()).await;
+    assert_eq!(unknown, Err(OpsError::TopicNotFound));
+    let bad = publish_test_event(&photon, TOPIC, None, "[1]", actor()).await;
+    assert!(matches!(bad, Err(OpsError::InvalidTestEvent(_))));
 }

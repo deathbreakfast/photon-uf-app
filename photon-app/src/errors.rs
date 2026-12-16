@@ -68,11 +68,13 @@ const fn message(error: &ServerFnError) -> Option<&str> {
 
 /// Strips an operation prefix the server functions add ("get events: ", "redeliver: ").
 fn without_operation(message: &str) -> &str {
-    const OPERATIONS: [&str; 12] = [
+    const OPERATIONS: [&str; 14] = [
         "get events: ",
         "get topic: ",
         "get subscription: ",
         "get waiting events: ",
+        "get dead letters: ",
+        "publish test event: ",
         "get reveal log: ",
         "reveal personal fields: ",
         "redeliver: ",
@@ -88,8 +90,9 @@ fn without_operation(message: &str) -> &str {
         .unwrap_or(message)
 }
 
-/// Messages the server writes for the reader: search and replay checks, and the reveal form.
-const INPUT_MESSAGES: [&str; 13] = [
+/// Messages the server writes for the reader: search and replay checks, the reveal form, and
+/// the test-event form.
+const INPUT_MESSAGES: [&str; 17] = [
     "Pick both days",
     "Dates must look like",
     "The first day must",
@@ -103,6 +106,10 @@ const INPUT_MESSAGES: [&str; 13] = [
     "this event's payload has expired",
     "no such event",
     "Photon event id is required",
+    "Payload isn't valid JSON",
+    "Payload must be a JSON object",
+    "Payload is over the",
+    "Key is too long or holds control characters",
 ];
 
 /// Which class `error` falls in.
@@ -345,6 +352,9 @@ mod tests {
         assert_eq!(out.1, "Dates must look like 2026-11-24.");
         let out = friendly_error(&err("reveal personal fields: say why you need them"));
         assert_eq!(out.1, "Say why you need them.");
+        let out = friendly_error(&err("Payload must be a JSON object"));
+        assert_eq!(out.0, "Check what you entered");
+        assert_eq!(out.1, "Payload must be a JSON object.");
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::gate_demos::{write_e2e_auth_kind, E2eAuthKind};
 #[derive(Debug, Deserialize)]
 pub struct SeedRequest {
     /// `anonymous` | `admin` | `outsider` | `unverified` | `viewer` | `ops_viewer` | `kenji` |
-    /// `ada`
+    /// `ada` | `runner`
     #[serde(default = "default_auth")]
     pub auth: String,
 }

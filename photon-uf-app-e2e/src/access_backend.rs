@@ -233,6 +233,7 @@ impl ResourceAccessBackend for GaugeResourceAccess {
                 .collect(),
             viewer_role: role_from_grants(kind, &held),
             can_maintain: held.contains(&ResourceAction::Maintain),
+            pending_request: None,
         })
     }
 

@@ -17,8 +17,12 @@
 //!   ("No access" where nothing); a No access row carries only its name and topic.
 //! - Run and Edit checks for actions go through [`require_topic`] and
 //!   [`require_subscription`]. Hosts without an access backend fail closed. Subscription
-//!   actions check the subscription: Run for replay and retry now, Edit for pause, resume
-//!   and skip to latest. Photon records the session user as `by` with each action.
+//!   actions check the subscription: Run for replay and retry now, Edit for pause, resume,
+//!   skip to latest and redeliver. Publishing a test event checks Run on the topic. Photon
+//!   records the session user as `by` with each subscription action, and a test event carries
+//!   the session actor, so nothing here runs as System. Handlers still run on Photon's
+//!   executor with the event's actor, so a replay or redelivery stays in the subscriber's
+//!   context. Dead-letter reads need View on the subscription.
 //! - Catalog, subscription, and event reads come from Photon (`admin_snapshot`,
 //!   registry, `list_*`, `get_event`).
 //! - Event payloads leave the server with personal fields (the topic schema's
@@ -26,7 +30,7 @@
 //!   returns the real values only after View on the topic and a recorded reason, and writes
 //!   the reveal to the topic's reveal log ([`get_reveal_log`], topic owners only) as the
 //!   session actor.
-//! - [`redeliver_event`] needs Run on the subscription.
+//! - [`redeliver_event`] needs Edit on the subscription.
 //! - Path/query ids are rejected when blank, oversized, or containing `/` `\`,
 //!   controls, or `.` / `..` (`photon_backend::validate_*`).
 //!
@@ -43,10 +47,10 @@
 
 use leptos::prelude::*;
 pub use photon_backend::{
-    DashboardStats, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage, EventsQuery,
-    EventsRange, PayloadField, PublishedBy, ReplayPreviewSummary, RevealReason, RevealRecordRow,
-    RevealedFields, SchemaField, SubscriptionHealth, SubscriptionSummary, TopicSummary,
-    WaitingEvents, EVENTS_PAGE_SIZE, MASKED_VALUE, MAX_EVENTS_PAGE,
+    DashboardStats, DeadLetter, DeliveryRow, DeliveryState, EventDetail, EventSummary, EventsPage,
+    EventsQuery, EventsRange, PayloadField, PublishedBy, ReplayPreviewSummary, RevealReason,
+    RevealRecordRow, RevealedFields, SchemaField, SubscriptionHealth, SubscriptionSummary,
+    TopicSummary, WaitingEvents, EVENTS_PAGE_SIZE, MASKED_VALUE, MAX_EVENTS_PAGE,
 };
 
 /// App-wide admin permission name
@@ -133,6 +137,12 @@ impl TopicRow {
     #[must_use]
     pub fn has_access(&self) -> bool {
         self.access != crate::permissions::NO_ACCESS
+    }
+
+    /// Whether the reader may publish a test event on it (Run).
+    #[must_use]
+    pub fn can_run(&self) -> bool {
+        matches!(self.access.as_str(), "Owner" | "Can run")
     }
 }
 
@@ -300,15 +310,17 @@ async fn reader_access(
 
 /// Names of the topics the reader can View.
 #[cfg(feature = "ssr")]
-async fn viewable_topics(photon: &photon::Photon) -> std::collections::HashSet<String> {
-    let request = RequestContexts::capture();
-    let backend = uf_product::access::use_resource_access_backend();
+async fn viewable_topics(
+    photon: &photon::Photon,
+    request: &RequestContexts,
+    backend: Option<&std::sync::Arc<dyn uf_product::access::ResourceAccessBackend>>,
+) -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
     for desc in photon.registry().iter() {
         let name = desc.topic_name.to_string();
         let resource = crate::permissions::topic_ref(&name);
         request.restore();
-        if reader_can(backend.as_ref(), &resource, "View").await {
+        if reader_can(backend, &resource, "View").await {
             names.insert(name);
         }
     }
@@ -479,11 +491,15 @@ async fn action_target(
 /// reader can View at all.
 #[uf_product_macros::server]
 pub async fn get_dashboard_stats() -> Result<DashboardSummary, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later, and a View
+    // check without it fails, which counted no subscriptions on some renders.
     let stall_after = stall_after();
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
-    let viewable = viewable_topics(&photon).await;
+    let viewable = viewable_topics(&photon, &request, backend.as_ref()).await;
     let now = chrono::Utc::now();
     let mut stats = photon_backend::ops::load_dashboard_stats_at(&photon, now, stall_after)
         .await
@@ -497,7 +513,7 @@ pub async fn get_dashboard_stats() -> Result<DashboardSummary, ServerFnError> {
         .map(|t| t.event_count_24h)
         .sum();
     let (subscriptions_in_full, need_attention) =
-        viewable_subscriptions(&photon, now, stall_after).await?;
+        viewable_subscriptions(&photon, now, stall_after, &request, backend.as_ref()).await?;
     stats.need_attention = need_attention;
     let topics_in_full = u32::try_from(
         topics
@@ -520,9 +536,9 @@ async fn viewable_subscriptions(
     photon: &photon::Photon,
     now: chrono::DateTime<chrono::Utc>,
     stall_after: chrono::Duration,
+    request: &RequestContexts,
+    backend: Option<&std::sync::Arc<dyn uf_product::access::ResourceAccessBackend>>,
 ) -> Result<(u32, u32), ServerFnError> {
-    let request = RequestContexts::capture();
-    let backend = uf_product::access::use_resource_access_backend();
     let subs = photon_backend::ops::list_subscriptions_at(photon, now, stall_after)
         .await
         .map_err(|e| map_ops_err(&e))?;
@@ -531,7 +547,7 @@ async fn viewable_subscriptions(
     for sub in &subs {
         let resource = crate::permissions::subscription_ref(&sub.subscription_id);
         request.restore();
-        if reader_can(backend.as_ref(), &resource, "View").await {
+        if reader_can(backend, &resource, "View").await {
             viewable = viewable.saturating_add(1);
             if photon_backend::needs_attention(sub.health) {
                 attention = attention.saturating_add(1);
@@ -547,10 +563,13 @@ pub async fn get_recent_events(
     /// Maximum number of recent events to return.
     limit: u32,
 ) -> Result<Vec<EventSummary>, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later.
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
-    let viewable = viewable_topics(&photon).await;
+    let viewable = viewable_topics(&photon, &request, backend.as_ref()).await;
     let events = photon_backend::ops::load_recent_events(&photon, limit)
         .await
         .map_err(|e| map_ops_err(&e))?;
@@ -878,6 +897,65 @@ pub async fn retry_subscription_now(
         .map_err(|e| map_ops_err(&e))
 }
 
+/// The subscription's dead-lettered deliveries, newest first. Needs View on the
+/// subscription.
+///
+/// The dead-letter queue is in memory on the node that answers.
+#[uf_product_macros::server]
+pub async fn get_dead_letters(
+    /// Subscription id.
+    subscription_id: String,
+    /// Most rows to return (capped at [`photon_backend::MAX_EVENT_LIST_LIMIT`]).
+    limit: u32,
+) -> Result<Vec<DeadLetter>, ServerFnError> {
+    // Read context before the first await: during SSR this runs beside the page's other
+    // reads and can lose it later.
+    let request = RequestContexts::capture();
+    let photon = photon_from_context()?;
+    let ctx = higgs::Higgs::from_request().await?;
+    require_session(&ctx)?;
+    photon_backend::validate_subscription_id(&subscription_id)
+        .map_err(|e| ServerFnError::new(format!("get dead letters: {e}")))?;
+    request.restore();
+    require_subscription(&subscription_id, "View").await?;
+    photon_backend::ops::load_dead_letters(&photon, &subscription_id, limit)
+        .await
+        .map_err(|e| map_ops_err(&e))
+}
+
+/// Publish a test event on a topic as the session actor; returns its id. Needs Run on the
+/// topic.
+///
+/// `payload` is JSON text for an object (up to [`photon_backend::MAX_TEST_PAYLOAD_BYTES`]);
+/// a blank `topic_key` publishes without a key. Every subscription on the topic receives it.
+#[uf_product_macros::server]
+pub async fn publish_test_event(
+    /// Topic name.
+    topic_name: String,
+    /// Optional partition key.
+    topic_key: Option<String>,
+    /// JSON object text.
+    payload: String,
+) -> Result<String, ServerFnError> {
+    let ctx = higgs::Higgs::from_request().await?;
+    require_session(&ctx)?;
+    let photon = photon_from_context()?;
+    photon_backend::validate_topic_name(&topic_name)
+        .map_err(|e| ServerFnError::new(format!("publish test event: {e}")))?;
+    require_topic(&topic_name, "Run").await?;
+    let actor_json = serde_json::to_value(ctx.actor())
+        .map_err(|e| ServerFnError::new(format!("publish test event: actor: {e}")))?;
+    photon_backend::ops::publish_test_event(
+        &photon,
+        &topic_name,
+        topic_key.as_deref(),
+        &payload,
+        actor_json,
+    )
+    .await
+    .map_err(|e| map_ops_err(&e))
+}
+
 /// Get events (recent across all topics, or optionally filter by topic).
 ///
 /// Results are capped at [`photon_backend::MAX_EVENT_LIST_LIMIT`]. When `topic_name` is
@@ -891,6 +969,9 @@ pub async fn get_events(
     /// Maximum number of events to return.
     limit: u32,
 ) -> Result<Vec<EventSummary>, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later.
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
@@ -902,7 +983,7 @@ pub async fn get_events(
             .await
             .map_err(|e| map_ops_err(&e));
     }
-    let viewable = viewable_topics(&photon).await;
+    let viewable = viewable_topics(&photon, &request, backend.as_ref()).await;
     let events = photon_backend::ops::load_events(&photon, None, limit)
         .await
         .map_err(|e| map_ops_err(&e))?;
@@ -922,6 +1003,9 @@ pub async fn get_events_page(
     /// Filters, time range and page.
     query: EventsQuery,
 ) -> Result<EventsPage, ServerFnError> {
+    // Read context before the first await: during SSR it can be gone later.
+    let request = RequestContexts::capture();
+    let backend = uf_product::access::use_resource_access_backend();
     let ctx = higgs::Higgs::from_request().await?;
     require_session(&ctx)?;
     let photon = photon_from_context()?;
@@ -935,7 +1019,10 @@ pub async fn get_events_page(
             .map_err(|e| ServerFnError::new(format!("get events: {e}")))?;
         require_topic(topic, "View").await?;
     }
-    let viewable: Vec<String> = viewable_topics(&photon).await.into_iter().collect();
+    let viewable: Vec<String> = viewable_topics(&photon, &request, backend.as_ref())
+        .await
+        .into_iter()
+        .collect();
     photon_backend::ops::load_events_page(&photon, &query, &viewable, chrono::Utc::now())
         .await
         .map_err(|e| map_ops_err(&e))
@@ -943,7 +1030,7 @@ pub async fn get_events_page(
 
 /// Get a single event by ID, personal values masked. Needs View on the event's topic.
 ///
-/// Each delivery row says whether the reader holds Run on that subscription, so the page
+/// Each delivery row says whether the reader holds Edit on that subscription, so the page
 /// offers Redeliver only where it would work.
 #[uf_product_macros::server]
 pub async fn get_event(
@@ -960,10 +1047,10 @@ pub async fn get_event(
         require_topic(&event.topic_name, "View").await?;
         let backend = uf_product::access::use_resource_access_backend();
         for row in &mut event.deliveries {
-            row.can_run = reader_can(
+            row.can_edit = reader_can(
                 backend.as_ref(),
                 &crate::permissions::subscription_ref(&row.subscription_id),
-                "Run",
+                "Edit",
             )
             .await;
         }
@@ -1046,7 +1133,7 @@ pub async fn get_reveal_log(
     reveal_log::list(&valence, &topic_name).await
 }
 
-/// Send one event to one subscription again. Needs Run on the subscription.
+/// Send one event to one subscription again. Needs Edit on the subscription.
 ///
 /// Only that subscription gets the event; its handler runs once more, so it may act twice.
 #[uf_product_macros::server]
@@ -1060,7 +1147,7 @@ pub async fn redeliver_event(
     require_session(&ctx)?;
     photon_backend::validate_subscription_id(&subscription_id)
         .map_err(|e| ServerFnError::new(format!("redeliver: {e}")))?;
-    require_subscription(&subscription_id, "Run").await?;
+    require_subscription(&subscription_id, "Edit").await?;
     let photon = photon_from_context()?;
     let by = ctx
         .session_user_id()

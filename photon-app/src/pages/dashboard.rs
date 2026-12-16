@@ -126,12 +126,16 @@ pub fn PhotonDashboardPage() -> impl IntoView {
             <Flex vertical=true gap=SpacingSize::Size240.flex_gap()>
                 <Title3>"Photon"</Title3>
 
-                <Suspense fallback=|| ()>
-                    {move || stats_res.get().and_then(Result::ok).and_then(|s| s.partial_line()).map(|line| view! {
-                        <MessageBar intent=MessageBarIntent::Info attr:data-testid="photon-dashboard-partial">
-                            {line}
-                        </MessageBar>
-                    })}
+                // Both the fallback and the content render a wrapper element: a boundary
+                // that can render nothing at all fails to hydrate when the server streams it.
+                <Suspense fallback=|| view! { <div></div> }>
+                    <div>
+                        {move || stats_res.get().and_then(Result::ok).and_then(|s| s.partial_line()).map(|line| view! {
+                            <MessageBar intent=MessageBarIntent::Info attr:data-testid="photon-dashboard-partial">
+                                {line}
+                            </MessageBar>
+                        })}
+                    </div>
                 </Suspense>
 
                 <DashboardCard

@@ -1,6 +1,9 @@
 // Photon UI components
 
 mod action_notice;
+mod dead_letter_redeliver_dialog;
+mod dead_letters_card;
+mod denied_action;
 mod event_delivery_card;
 mod event_filter_toolbar;
 mod event_meta_card;
@@ -12,6 +15,7 @@ mod needs_attention_table;
 mod not_found_card;
 mod pause_dialog;
 mod photon_stats_grid;
+mod publish_test_dialog;
 mod redeliver_dialog;
 mod replay_dialog;
 mod resource_tabs;
@@ -28,6 +32,9 @@ mod waiting_events_card;
 mod what_to_do_card;
 
 pub use action_notice::{action_notice_view, ActionNotice};
+pub use dead_letter_redeliver_dialog::DeadLetterRedeliverDialog;
+pub use dead_letters_card::{dead_letters_error, DeadLettersCard, DeadLettersCardSkeleton};
+pub use denied_action::DeniedAction;
 pub use event_delivery_card::EventDeliveryCard;
 pub use event_meta_card::EventMetaCard;
 pub use event_payload_card::EventPayloadCard;
@@ -39,6 +46,7 @@ pub use needs_attention_table::{
 pub use not_found_card::{topic_hint, NotFoundCard};
 pub use pause_dialog::PauseDialog;
 pub use photon_stats_grid::PhotonStatsGrid;
+pub use publish_test_dialog::PublishTestDialog;
 pub use redeliver_dialog::RedeliverDialog;
 pub use replay_dialog::ReplayDialog;
 pub use resource_tabs::ResourceTabs;

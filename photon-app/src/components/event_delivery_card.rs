@@ -101,7 +101,7 @@ pub fn EventDeliveryCard(
                                 </TableCell>
                                 <TableCell>{row.at.clone().map(|at| view! { <Timestamp value=at /> })}</TableCell>
                                 <TableCell>
-                                    {row.can_run.then(|| view! {
+                                    {row.can_edit.then(|| view! {
                                         <Button
                                             appearance=ButtonAppearance::Subtle
                                             size=ButtonSize::Small
