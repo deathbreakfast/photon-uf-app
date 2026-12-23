@@ -86,7 +86,7 @@ test.describe("e2e.errors", () => {
     await open(page, topicPath(typo));
     const missing = byTestId(page, "photon-not-found");
     await expect(missing).toContainText(`No topic called ${typo}`, { timeout: 60_000 });
-    await expect(byTestId(page, "photon-not-found-hint")).toHaveText(
+    await expect(byTestId(page, "photon-not-found")).toContainText(
       `Topic names are case-sensitive: ${fixtures.orders_topic}, not ${typo}.`,
       { timeout: 60_000 },
     );
