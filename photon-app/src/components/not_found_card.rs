@@ -7,13 +7,10 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 use leptos_router::NavigateOptions;
-use orbital::components::{Body1, Card, CardContent, Subtitle1};
-use orbital::primitives::{Button, ButtonAppearance, Flex, FlexAlign, FlexGap};
+use orbital::components::{EmptyState, EmptyStateCallToAction};
+use orbital::primitives::{Button, ButtonAppearance};
 
-/// A card saying what's missing, a hint, and a button back to where to look.
-///
-/// Orbital's `EmptyState` takes only fixed text, and this title names what the reader asked
-/// for, so the card lays out the same parts itself.
+/// What's missing, a hint, and a button back to where to look, on Orbital's `EmptyState`.
 #[component]
 pub fn NotFoundCard(
     /// "No topic called order.created".
@@ -30,25 +27,17 @@ pub fn NotFoundCard(
     let navigate = use_navigate();
     view! {
         <div data-testid="photon-not-found">
-            <Card>
-                <CardContent>
-                    <Flex vertical=true gap=FlexGap::Medium align=FlexAlign::Center>
-                        <div data-testid="photon-not-found-title">
-                            <Subtitle1 block=true>{move || title.get()}</Subtitle1>
-                        </div>
-                        <div data-testid="photon-not-found-hint">
-                            <Body1 block=true>{move || hint.get()}</Body1>
-                        </div>
-                        <Button
-                            appearance=ButtonAppearance::Primary
-                            attr:data-testid="photon-not-found-action"
-                            on_click=Callback::new(move |_| navigate(&href, NavigateOptions::default()))
-                        >
-                            {action}
-                        </Button>
-                    </Flex>
-                </CardContent>
-            </Card>
+            <EmptyState message=title description=hint>
+                <EmptyStateCallToAction slot:call_to_action>
+                    <Button
+                        appearance=ButtonAppearance::Primary
+                        attr:data-testid="photon-not-found-action"
+                        on_click=Callback::new(move |_| navigate(&href, NavigateOptions::default()))
+                    >
+                        {action}
+                    </Button>
+                </EmptyStateCallToAction>
+            </EmptyState>
         </div>
     }
 }
