@@ -108,6 +108,15 @@ test.describe("e2e.event_page", () => {
     expect(after.order_confirmations).toBe(before.order_confirmations + 1);
   });
 
+  test("e2e.event_page.runner_sees_no_redeliver", async ({ page }) => {
+    const { fixtures } = await seedAuth(page, "runner");
+    await openEvent(page, fixtures.order_event_id);
+    // Can run on send-confirmation isn't Edit, so its row has no Redeliver.
+    await expect(byTestId(page, "photon-event-deliveries")).toBeVisible({ timeout: 60_000 });
+    await expect(byTestId(page, "photon-delivery-send-confirmation")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Redeliver…" })).toHaveCount(0);
+  });
+
   test("e2e.event_page.expired_keeps_metadata", async ({ page }) => {
     const { fixtures } = await seedAuth(page, "admin");
     await openEvent(page, fixtures.expired_event_id);
