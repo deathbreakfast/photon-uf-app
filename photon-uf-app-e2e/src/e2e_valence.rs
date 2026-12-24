@@ -415,8 +415,9 @@ async fn seed_photon_admins_group(system: &Valence) {
 
 /// Bundles for every topic and subscription (as host boot does, as System), then Can view for
 /// `viewer` on the fixture topic and the fixture, stalled and failing subscriptions, and Can
-/// run for `runner` on the fixture and failing subscriptions (Can view on the fixture topic), granted by `owner` (a
-/// member of the admin group) the way an owner does it from the Access card.
+/// run for `runner` on the fixture and failing subscriptions (Can view on the fixture topic) and
+/// on `send-confirmation` (Can view on the orders topic), granted by `owner` (a member of the
+/// admin group) the way an owner does it from the Access card.
 async fn seed_resource_access(
     system: &Valence,
     owner: &Valence,
@@ -524,6 +525,26 @@ async fn seed_resource_access(
     )
     .await
     .expect("runner can run the failing subscription");
+    // The event page spec needs a Can run reader on a delivery: runner reads the orders topic
+    // and can run `send-confirmation`, but holds no Edit, so it sees no Redeliver.
+    set_principal_role(
+        owner,
+        PHOTON_TOPIC,
+        &fixtures.orders_topic,
+        (PrincipalKind::User, "runner"),
+        Role::View,
+    )
+    .await
+    .expect("runner can view the orders topic");
+    set_principal_role(
+        owner,
+        PHOTON_SUBSCRIPTION,
+        &format!("{}:send-confirmation", fixtures.orders_topic),
+        (PrincipalKind::User, "runner"),
+        Role::Run,
+    )
+    .await
+    .expect("runner can run send-confirmation");
     seed_teams(system, owner, photon, fixtures).await;
 }
 
