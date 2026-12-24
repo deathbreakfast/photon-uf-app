@@ -80,6 +80,18 @@ test.describe("e2e.photon_actions", () => {
       .toBeGreaterThan(before);
   });
 
+  test("e2e.photon_actions.runner_cannot_redeliver", async ({ page }) => {
+    // Can run on the failing subscription: its dead letters read, Redeliver needs Edit.
+    const seeded = await seedAuth(page, "runner");
+    await open(page, subPath(seeded.fixtures.failing_subscription_id));
+    await expect(byTestId(page, "photon-dead-letter-row").first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("photon-dead-letter-redeliver")).toHaveCount(0);
+    await expect(byTestId(page, "photon-dead-letter-redeliver-dialog")).toHaveCount(0);
+    const denied = byTestId(page, "photon-dead-letters-redeliver-denied");
+    await expect(denied.getByTestId("denied-action-button")).toBeDisabled();
+    await expect(denied.getByTestId("denied-action-ask")).toHaveText("Ask for Edit access");
+  });
+
   test("e2e.photon_actions.viewer_cannot_redeliver", async ({ page }) => {
     // Can view on the failing subscription: its dead letters read, Redeliver (Edit) is disabled.
     const seeded = await seedAuth(page, "viewer");
