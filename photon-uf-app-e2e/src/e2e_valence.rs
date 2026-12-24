@@ -415,7 +415,7 @@ async fn seed_photon_admins_group(system: &Valence) {
 
 /// Bundles for every topic and subscription (as host boot does, as System), then Can view for
 /// `viewer` on the fixture topic and the fixture, stalled and failing subscriptions, and Can
-/// run for `runner` on the fixture subscription (Can view on its topic), granted by `owner` (a
+/// run for `runner` on the fixture and failing subscriptions (Can view on the fixture topic), granted by `owner` (a
 /// member of the admin group) the way an owner does it from the Access card.
 async fn seed_resource_access(
     system: &Valence,
@@ -514,6 +514,16 @@ async fn seed_resource_access(
     )
     .await
     .expect("runner can run the fixture subscription");
+    // Can run on the failing subscription: its dead letters read, Redeliver (Edit) is denied.
+    set_principal_role(
+        owner,
+        PHOTON_SUBSCRIPTION,
+        &fixtures.failing_subscription_id,
+        (PrincipalKind::User, "runner"),
+        Role::Run,
+    )
+    .await
+    .expect("runner can run the failing subscription");
     seed_teams(system, owner, photon, fixtures).await;
 }
 
