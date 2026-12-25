@@ -1,4 +1,10 @@
+// `#[component]` writes each prop name into its generated builder docs, where
+// clippy's `doc_markdown` flags snake_case names. Backticks can't be added there.
+#![allow(clippy::doc_markdown)]
+
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use leptos::prelude::*;
@@ -7,18 +13,26 @@ use leptos_router::NavigateOptions;
 use orbital::components::{Body1, Caption1, ContentContainer, EmptyState, SpacingSize, Title3};
 use orbital::primitives::{
     use_breakpoint_down, Badge, BadgeAppearance, BadgeColor, Breakpoint, DataRecord, DataTable,
-    DataTableColumnDef, DataTableEmptyView, DataTableEvents, DataTableFeatures,
+    DataTableColumnDef, DataTableEmptyView, DataTableErrorView, DataTableEvents, DataTableFeatures,
     DataTableHeaderChromeConfig, DataTableLoadingStyle, DataTableNoResultsView, DataTableRowModel,
-    DataTableToolbarConfig, DataTableToolbarEnd, Flex, FlexGap, Link, ListViewConfig, MessageBar,
-    MessageBarIntent, PagingMode, Select, SelectBind, Timestamp,
+    DataTableSource, DataTableToolbarConfig, DataTableToolbarEnd, Flex, FlexGap, Link,
+    ListViewConfig, MessageBar, MessageBarIntent, PageFetcher, PagingMode, Select, SelectBind,
+    Timestamp,
 };
+use orbital_paging::{Page, PageRequest};
 use photon_backend::SubscriptionHealth;
 
-use crate::components::{ListLoadError, SubscriptionHealthBadge, YoursBadge};
+use crate::components::{
+    list_fetch_error, record_matches, search_words, single_page, ListErrorView,
+    SubscriptionHealthBadge, YoursBadge,
+};
 use crate::server::{get_subscriptions, SubscriptionRow};
 
 /// Rows a loading table draws.
 const SKELETON_ROWS: usize = 5;
+
+/// The columns the search reads.
+const SEARCH_FIELDS: &[&str] = &["name", "topic", "owner", "health", "waiting", "handled"];
 
 /// Keeps the rows that match the Health filter (`None` is Any health). No access rows have
 /// no health, so a filter hides them.
@@ -153,38 +167,53 @@ fn columns() -> Vec<DataTableColumnDef> {
     ]
 }
 
-/// The subscriptions DataTable: worst first as the server sorted them, the Health Select on
-/// the search row, and skeleton rows under the real headers while `loading`.
+/// Subscriptions as a server-source list: one fetch returns every row that matches the search
+/// and the Health filter, and a failed fetch shows in the table's error slot.
 ///
-/// The Health filter swaps the table's rows in place, so filtering never rebuilds the
-/// table or clears its search.
+/// The fetcher reads `health` before its first await, so the table fetches again when the
+/// Select changes, without rebuilding the table or clearing its search.
+fn subscriptions_source(
+    health: RwSignal<String>,
+    loaded: RwSignal<bool>,
+    some_hidden: RwSignal<bool>,
+) -> DataTableSource {
+    let fetcher: PageFetcher = Arc::new(move |request: PageRequest| {
+        let selected = SubscriptionHealth::from_query_key(&health.get());
+        let words = search_words(&request);
+        Box::pin(async move {
+            let result = get_subscriptions().await;
+            loaded.set(true);
+            let rows = result.map_err(|e| list_fetch_error(&e))?;
+            some_hidden.set(rows.iter().any(|r| !r.has_access()));
+            let items = filter_by_health(&rows, selected)
+                .iter()
+                .map(|row| row_model(row).record)
+                .filter(|record| record_matches(record, SEARCH_FIELDS, &words))
+                .collect();
+            Ok(single_page(items))
+        }) as Pin<Box<dyn Future<Output = Result<Page<DataRecord>, ServerFnError>> + Send>>
+    });
+    DataTableSource::Server {
+        fetcher,
+        page_size: 1000,
+    }
+}
+
+/// The subscriptions DataTable: worst first as the server sorted them, the Health Select on
+/// the search row, and skeleton rows under the real headers while the rows load.
 #[component]
 fn SubscriptionsTable(
-    /// Every row, worst first.
-    rows: Vec<SubscriptionRow>,
     /// The Health Select's value (a `query_key`, or empty for Any health).
     health: RwSignal<String>,
-    /// Still waiting for `get_subscriptions`.
-    #[prop(optional)]
-    loading: bool,
+    /// Set once the first fetch ends, whether it loaded or failed.
+    loaded: RwSignal<bool>,
+    /// Set when some loaded row is "No access".
+    some_hidden: RwSignal<bool>,
 ) -> impl IntoView {
     let navigate = use_navigate();
     let is_narrow = use_breakpoint_down(Breakpoint::Md);
-    let rows = StoredValue::new(rows);
     let selected = move || SubscriptionHealth::from_query_key(&health.get());
-    let models = move |h: Option<SubscriptionHealth>| {
-        rows.with_value(|rows| {
-            filter_by_health(rows, h)
-                .iter()
-                .map(row_model)
-                .collect::<Vec<_>>()
-        })
-    };
-    let items = RwSignal::new(models(SubscriptionHealth::from_query_key(
-        &health.get_untracked(),
-    )));
-    Effect::new(move |_| items.set(models(selected())));
-    let loading = RwSignal::new(loading);
+    let source = subscriptions_source(health, loaded, some_hidden);
     let on_row_click = Callback::new(move |(id,): (String,)| {
         navigate(
             &photon_backend::photon_subscription_path(&id),
@@ -198,11 +227,10 @@ fn SubscriptionsTable(
         let narrow = is_narrow.get();
         view! {
         <DataTable
-            items=items
+            data_source=source.clone()
             paging=PagingMode::None
             columns=columns()
             sortable=false
-            loading=loading
             loading_style=DataTableLoadingStyle::SkeletonRows(SKELETON_ROWS)
             features=if narrow { DataTableFeatures::LIST_VIEW } else { DataTableFeatures::empty() }
             list_view=ListViewConfig::new("name")
@@ -236,6 +264,9 @@ fn SubscriptionsTable(
                     </Select>
                 </div>
             </DataTableToolbarEnd>
+            <DataTableErrorView slot>
+                <ListErrorView what="subscriptions" />
+            </DataTableErrorView>
             <DataTableEmptyView slot>
                 <div data-testid="photon-subscriptions-empty">
                     {move || view! { <EmptyState message=empty_message(selected()) /> }}
@@ -287,7 +318,8 @@ pub fn PhotonSubscriptionsIndexPage() -> impl IntoView {
         }
     });
 
-    let subs_res = Resource::new(|| (), |()| async move { get_subscriptions().await });
+    let loaded = RwSignal::new(false);
+    let some_hidden = RwSignal::new(false);
 
     view! {
         <ContentContainer data_testid="photon-subscriptions">
@@ -297,44 +329,14 @@ pub fn PhotonSubscriptionsIndexPage() -> impl IntoView {
                     <Body1>"Handlers that read a topic, worst first."</Body1>
                 </Flex>
 
-                <Suspense fallback=move || view! {
-                    <div data-testid="photon-subscriptions-skeleton">
-                        <SubscriptionsTable rows=vec![] health=health loading=true />
-                    </div>
-                }>
-                    {move || match subs_res.get() {
-                        Some(Ok(rows)) => {
-                            let some_hidden = rows.iter().any(|r| !r.has_access());
-                            view! {
-                                <Flex vertical=true gap=SpacingSize::Size160.flex_gap()>
-                                    {some_hidden.then(|| view! {
-                                        <MessageBar intent=MessageBarIntent::Info attr:data-testid="photon-subscriptions-no-access">
-                                            "You can see every subscription's name and owner. Health and events show on the ones your teams can view."
-                                        </MessageBar>
-                                    })}
-                                    <div data-testid="photon-subscriptions-table">
-                                        <SubscriptionsTable rows=rows health=health />
-                                    </div>
-                                </Flex>
-                            }
-                            .into_any()
-                        }
-                        Some(Err(e)) => view! {
-                            <ListLoadError
-                                what="subscriptions"
-                                error=e
-                                on_retry=Callback::new(move |()| subs_res.refetch())
-                            />
-                        }
-                        .into_any(),
-                        None => view! {
-                            <div data-testid="photon-subscriptions-skeleton">
-                                <SubscriptionsTable rows=vec![] health=health loading=true />
-                            </div>
-                        }
-                        .into_any(),
-                    }}
-                </Suspense>
+                {move || some_hidden.get().then(|| view! {
+                    <MessageBar intent=MessageBarIntent::Info attr:data-testid="photon-subscriptions-no-access">
+                        "You can see every subscription's name and owner. Health and events show on the ones your teams can view."
+                    </MessageBar>
+                })}
+                <div data-testid=move || if loaded.get() { "photon-subscriptions-table" } else { "photon-subscriptions-skeleton" }>
+                    <SubscriptionsTable health=health loaded=loaded some_hidden=some_hidden />
+                </div>
             </Flex>
         </ContentContainer>
     }

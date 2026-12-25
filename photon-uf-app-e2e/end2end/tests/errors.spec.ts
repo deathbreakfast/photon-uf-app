@@ -78,6 +78,7 @@ test.describe("e2e.errors", () => {
     await setReadFault(page, false);
     await error.getByTestId("photon-list-error-retry").click();
     await expect(page.getByTestId("photon-topics-table")).toBeVisible({ timeout: 60_000 });
+    await expect(byTestId(page, "photon-list-error")).toHaveCount(0);
   });
 
   test("e2e.errors.missing_topic_names_the_close_one", async ({ page }) => {

@@ -102,6 +102,7 @@ orbital = { package = "orbital-ui", git = "https://github.com/unified-field-dev/
 orbital-macros = { git = "https://github.com/unified-field-dev/orbital", branch = "main" }
 orbital-base-components = { git = "https://github.com/unified-field-dev/orbital", branch = "main", default-features = false }
 orbital-data = { git = "https://github.com/unified-field-dev/orbital", branch = "main", default-features = false }
+orbital-paging = { git = "https://github.com/unified-field-dev/orbital", branch = "main", default-features = false }
 
 uf-integrations = { git = "https://github.com/unified-field-dev/unified-field-product", branch = "main", default-features = false }
 uf-product-macros = { git = "https://github.com/unified-field-dev/unified-field-product", branch = "main" }

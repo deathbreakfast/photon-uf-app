@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use leptos::prelude::*;
@@ -7,18 +9,25 @@ use leptos_router::NavigateOptions;
 use orbital::components::{Body1, ContentContainer, EmptyState, SpacingSize, Title3};
 use orbital::primitives::{
     use_breakpoint_down, Badge, BadgeAppearance, BadgeColor, Breakpoint, DataRecord, DataTable,
-    DataTableColumnDef, DataTableEmptyView, DataTableEvents, DataTableFeatures,
+    DataTableColumnDef, DataTableEmptyView, DataTableErrorView, DataTableEvents, DataTableFeatures,
     DataTableHeaderChromeConfig, DataTableLoadingStyle, DataTableNoResultsView, DataTableRowModel,
-    DataTableToolbarConfig, Flex, FlexAlign, FlexGap, Link, ListViewConfig, MessageBar,
-    MessageBarIntent, PagingMode,
+    DataTableSource, DataTableToolbarConfig, Flex, FlexAlign, FlexGap, Link, ListViewConfig,
+    MessageBar, MessageBarIntent, PageFetcher, PagingMode,
 };
+use orbital_paging::{Page, PageRequest};
 use photon_backend::SubscriptionHealth;
 
-use crate::components::{ListLoadError, SubscriptionHealthBadge};
+use crate::components::{
+    list_fetch_error, record_matches, search_words, single_page, ListErrorView,
+    SubscriptionHealthBadge,
+};
 use crate::server::{get_topics, TopicRow};
 
 /// Rows a loading table draws.
 const SKELETON_ROWS: usize = 4;
+
+/// The columns the search reads: the topic name only.
+const SEARCH_FIELDS: &[&str] = &["name"];
 
 /// The Key column's words: "Keyed by `order_id`" or "Not keyed".
 #[must_use]
@@ -118,19 +127,38 @@ fn columns() -> Vec<DataTableColumnDef> {
     ]
 }
 
-/// The topics DataTable, with skeleton rows under the real headers while `loading`.
+/// Topics as a server-source list: one fetch returns every topic the search matches, and a
+/// failed fetch shows in the table's error slot.
+fn topics_source(loaded: RwSignal<bool>) -> DataTableSource {
+    let fetcher: PageFetcher = Arc::new(move |request: PageRequest| {
+        let words = search_words(&request);
+        Box::pin(async move {
+            let result = get_topics().await;
+            loaded.set(true);
+            let rows = result.map_err(|e| list_fetch_error(&e))?;
+            let items = rows
+                .iter()
+                .map(|row| row_model(row).record)
+                .filter(|record| record_matches(record, SEARCH_FIELDS, &words))
+                .collect();
+            Ok(single_page(items))
+        }) as Pin<Box<dyn Future<Output = Result<Page<DataRecord>, ServerFnError>> + Send>>
+    });
+    DataTableSource::Server {
+        fetcher,
+        page_size: 1000,
+    }
+}
+
+/// The topics DataTable, with skeleton rows under the real headers while the topics load.
 #[component]
 fn TopicsTable(
-    /// Every topic, by name.
-    rows: Vec<TopicRow>,
-    /// Still waiting for `get_topics`.
-    #[prop(optional)]
-    loading: bool,
+    /// Set once the first fetch ends, whether it loaded or failed.
+    loaded: RwSignal<bool>,
 ) -> impl IntoView {
     let navigate = use_navigate();
     let is_narrow = use_breakpoint_down(Breakpoint::Md);
-    let items = RwSignal::new(rows.iter().map(row_model).collect::<Vec<_>>());
-    let loading = RwSignal::new(loading);
+    let source = topics_source(loaded);
     let on_row_click = Callback::new(move |(id,): (String,)| {
         navigate(
             &photon_backend::photon_topic_path(&id),
@@ -142,11 +170,10 @@ fn TopicsTable(
         let narrow = is_narrow.get();
         view! {
         <DataTable
-            items=items
+            data_source=source.clone()
             paging=PagingMode::None
             columns=columns()
             sortable=false
-            loading=loading
             loading_style=DataTableLoadingStyle::SkeletonRows(SKELETON_ROWS)
             features=if narrow { DataTableFeatures::LIST_VIEW } else { DataTableFeatures::empty() }
             list_view=ListViewConfig::new("name")
@@ -169,6 +196,9 @@ fn TopicsTable(
                 ..Default::default()
             }
         >
+            <DataTableErrorView slot>
+                <ListErrorView what="topics" />
+            </DataTableErrorView>
             <DataTableEmptyView slot>
                 <div data-testid="photon-topics-empty">
                     <EmptyState
@@ -193,7 +223,7 @@ fn TopicsTable(
 #[component]
 pub fn PhotonTopicsIndexPage() -> impl IntoView {
     crate::hydration::forget_server_resources();
-    let topics_res = Resource::new(|| (), |()| async move { get_topics().await });
+    let loaded = RwSignal::new(false);
 
     view! {
         <ContentContainer data_testid="photon-topics">
@@ -203,34 +233,9 @@ pub fn PhotonTopicsIndexPage() -> impl IntoView {
                     <Body1>"Named streams that services publish to."</Body1>
                 </Flex>
 
-                <Suspense fallback=move || view! {
-                    <div data-testid="photon-topics-skeleton">
-                        <TopicsTable rows=vec![] loading=true />
-                    </div>
-                }>
-                    {move || match topics_res.get() {
-                        Some(Ok(rows)) => view! {
-                            <div data-testid="photon-topics-table">
-                                <TopicsTable rows=rows />
-                            </div>
-                        }
-                        .into_any(),
-                        Some(Err(e)) => view! {
-                            <ListLoadError
-                                what="topics"
-                                error=e
-                                on_retry=Callback::new(move |()| topics_res.refetch())
-                            />
-                        }
-                        .into_any(),
-                        None => view! {
-                            <div data-testid="photon-topics-skeleton">
-                                <TopicsTable rows=vec![] loading=true />
-                            </div>
-                        }
-                        .into_any(),
-                    }}
-                </Suspense>
+                <div data-testid=move || if loaded.get() { "photon-topics-table" } else { "photon-topics-skeleton" }>
+                    <TopicsTable loaded=loaded />
+                </div>
             </Flex>
         </ContentContainer>
     }

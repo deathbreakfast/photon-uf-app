@@ -10,7 +10,7 @@ mod event_meta_card;
 mod event_payload_card;
 mod events_data_table;
 mod events_table;
-mod list_load_error;
+mod list_error_view;
 mod needs_attention_table;
 mod not_found_card;
 mod pause_dialog;
@@ -39,7 +39,9 @@ pub use event_delivery_card::EventDeliveryCard;
 pub use event_meta_card::EventMetaCard;
 pub use event_payload_card::EventPayloadCard;
 pub use events_table::{EventsBrowser, EventsTable, EventsTableColumns, EventsTableSkeleton};
-pub use list_load_error::ListLoadError;
+pub use list_error_view::{
+    list_fetch_error, record_matches, search_words, single_page, ListErrorView,
+};
 pub use needs_attention_table::{
     needs_attention_rows, NeedsAttentionTable, NeedsAttentionTableSkeleton,
 };

@@ -5,18 +5,23 @@
 #![allow(clippy::doc_markdown)]
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use leptos::prelude::*;
 use orbital::components::{Body1, EmptyState, Link};
 use orbital::primitives::{
-    Button, ButtonAppearance, DataTable, DataTableColumnDef, DataTableHeaderChromeConfig,
-    DataTableRowModel, DataTableSource, DataTableToolbarConfig, Flex, FlexAlign, FlexGap,
-    ListViewConfig, PagingMode, Timestamp,
+    Button, ButtonAppearance, DataTable, DataTableColumnDef, DataTableEmptyView,
+    DataTableErrorView, DataTableHeaderChromeConfig, DataTableLoadingStyle, DataTableSource,
+    DataTableToolbarConfig, Flex, FlexAlign, FlexGap, ListViewConfig, PageFetcher, PagingMode,
+    Timestamp,
 };
 use orbital_data::{DataRecord, DataValue};
+use orbital_paging::{Page, PageRequest};
 
-use crate::server::{EventSummary, EventsQuery, EventsRange};
+use crate::components::{list_fetch_error, single_page, ListErrorView};
+use crate::server::{get_events_page, EventSummary, EventsPage, EventsQuery, EventsRange};
 
 const fn no_events_message(range: EventsRange) -> &'static str {
     match range {
@@ -60,8 +65,8 @@ pub fn events_empty_state(query: &EventsQuery, widen: Callback<()>) -> AnyView {
     .into_any()
 }
 
-fn event_record(event: EventSummary) -> DataTableRowModel {
-    DataTableRowModel::new(DataRecord::new(
+fn event_record(event: EventSummary) -> DataRecord {
+    DataRecord::new(
         event.event_id.clone(),
         HashMap::from([
             ("event_id".into(), DataValue::Text(event.event_id)),
@@ -73,19 +78,55 @@ fn event_record(event: EventSummary) -> DataTableRowModel {
             ("seq".into(), DataValue::Text(event.seq.to_string())),
             ("published".into(), DataValue::Text(event.created_at)),
         ]),
-    ))
+    )
 }
 
-/// One page of events as a DataTable: the id links to the event page. Below 600px it shows
-/// as a list.
+/// One page of events as a server-source DataTable: the fetcher loads the page `query` names
+/// and a failed load shows in the table's error slot, with the search, range and page kept in
+/// the URL. Below 600px it shows as a list.
+///
+/// The fetcher reads `query` before its first await, so a new query fetches again. Each
+/// loaded page lands in `loaded` for the caption and paging beside the table; it is cleared
+/// when a load fails.
 #[component]
 pub fn EventsDataTable(
-    /// Rows on this page.
-    rows: Vec<EventSummary>,
+    /// The search, range and page.
+    query: Memo<EventsQuery>,
     /// Show the Topic column.
     show_topic: bool,
+    /// The page that loaded last.
+    loaded: RwSignal<Option<EventsPage>>,
+    /// Searches the last 7 days, for the empty state's button.
+    widen: Callback<()>,
 ) -> impl IntoView {
-    let items = RwSignal::new(rows.into_iter().map(event_record).collect::<Vec<_>>());
+    let fetcher: PageFetcher = Arc::new(move |_request: PageRequest| {
+        let q = query.get();
+        Box::pin(async move {
+            let result = get_events_page(q.clone()).await;
+            match result {
+                Ok(page) => {
+                    let items = page.rows.iter().cloned().map(event_record).collect();
+                    // A response for a query the reader has since left doesn't replace the page.
+                    if query.get_untracked() == q {
+                        loaded.set(Some(page));
+                    }
+                    Ok(single_page(items))
+                }
+                Err(e) => {
+                    if query.get_untracked() == q {
+                        loaded.set(None);
+                    }
+                    Err(list_fetch_error(&e))
+                }
+            }
+        }) as Pin<Box<dyn Future<Output = Result<Page<DataRecord>, ServerFnError>> + Send>>
+    });
+    let source = DataTableSource::Server {
+        fetcher,
+        page_size: crate::server::EVENTS_PAGE_SIZE,
+    };
+    // An exact event id opens the event, so the table says nothing about it being empty.
+    let opening = move || loaded.with(|p| p.as_ref().is_some_and(|p| p.exact_id.is_some()));
     let link_view = Arc::new(|record: DataRecord| {
         let id = record
             .get("event_id")
@@ -119,7 +160,7 @@ pub fn EventsDataTable(
     view! {
         <div data-testid="photon-events-table">
             <DataTable
-                data_source=DataTableSource::Client(items)
+                data_source=source
                 paging=PagingMode::None
                 sortable=false
                 columns=columns
@@ -137,7 +178,15 @@ pub fn EventsDataTable(
                     show_table_grid: true,
                 }
                 list_view=list
-            />
+                loading_style=DataTableLoadingStyle::SkeletonRows(5)
+            >
+                <DataTableErrorView slot>
+                    <ListErrorView what="events" denied_purpose="see this topic's events" />
+                </DataTableErrorView>
+                <DataTableEmptyView slot>
+                    {move || (!opening()).then(|| events_empty_state(&query.get_untracked(), widen))}
+                </DataTableEmptyView>
+            </DataTable>
         </div>
     }
 }
