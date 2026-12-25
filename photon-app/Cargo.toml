@@ -39,6 +39,7 @@ lepton-shell = { workspace = true, default-features = false }
 orbital-macros = { workspace = true }
 orbital-base-components = { workspace = true }
 orbital-data = { workspace = true }
+orbital-paging = { workspace = true }
 uf-product-macros = { workspace = true }
 uf-product = { workspace = true, default-features = false, optional = true }
 inventory = { workspace = true, optional = true }

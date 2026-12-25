@@ -121,7 +121,12 @@ test.describe("e2e.sub_actions", () => {
     await expect(byTestId(page, "photon-action-notice")).toContainText("Replay started", {
       timeout: 30_000,
     });
-    await expect(byTestId(page, "photon-action-notice")).toContainText(`gets ${count} events again`);
+    // The handler can move on between the preview and the click, so the replay may send more
+    // events than the preview counted, never fewer.
+    const notice = byTestId(page, "photon-action-notice");
+    await expect(notice).toContainText(/gets \d+ events again/);
+    const sent = Number((await notice.textContent())?.match(/gets (\d+) events again/)?.[1]);
+    expect(sent).toBeGreaterThanOrEqual(count);
   }
 
   test("e2e.sub_actions.replay_from_seq", async ({ page }) => {

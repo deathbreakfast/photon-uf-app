@@ -9,9 +9,16 @@ test("story.kenji.find_every_subscription_that_is_behind", async ({ page }) => {
 
   await page.getByTestId("photon-health-filter").locator("select").selectOption("failing");
   await expect(page).toHaveURL(/[?&]health=failing/);
+  // The list loads again for the filter; wait for its rows, not for an empty gap.
   await expect
-    .poll(async () => (await listedSubscriptions(page)).map((r) => r.health), { timeout: 30_000 })
-    .not.toContain("healthy");
+    .poll(
+      async () => {
+        const listed = await listedSubscriptions(page);
+        return listed.length > 0 && listed.every((r) => r.health === "failing");
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
   const rows = await listedSubscriptions(page);
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.every((r) => r.health === "failing")).toBe(true);

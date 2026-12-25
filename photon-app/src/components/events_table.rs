@@ -17,23 +17,12 @@ use orbital::primitives::{
 use orbital_base_components::OrbitalDateTime;
 
 use crate::components::event_filter_toolbar::{EventFilterToolbar, EventFilters};
-use crate::components::events_data_table::{events_empty_state, EventsDataTable};
-use crate::components::skeletons::{SkeletonColumn, TableSkeleton};
-use crate::components::{server_fn_error_or_denied, ListLoadError};
+use crate::components::events_data_table::EventsDataTable;
+use crate::components::skeletons::TableSkeleton;
 use crate::server::{
-    get_events_page, get_topics, EventSummary, EventsPage, EventsQuery, EventsRange, TopicRow,
-    EVENTS_PAGE_SIZE,
+    get_topics, EventSummary, EventsPage, EventsQuery, EventsRange, TopicRow, EVENTS_PAGE_SIZE,
 };
 use orbital::primitives::{Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow};
-
-/// [`EventsBrowser`] columns with skeleton bar widths.
-const BROWSER_COLUMNS: [SkeletonColumn; 5] = [
-    ("Event", "96px"),
-    ("Topic", "120px"),
-    ("Key", "96px"),
-    ("Seq", "32px"),
-    ("Published", "160px"),
-];
 
 fn day_param(day: Option<OrbitalDateTime>) -> Option<String> {
     day.and_then(|d| d.wall_date())
@@ -220,55 +209,39 @@ pub fn EventsBrowser(
         names
     });
 
-    let events_res = Resource::new(
-        move || query.get(),
-        |q| async move { get_events_page(q).await },
-    );
+    let loaded = RwSignal::new(None::<EventsPage>);
+    let widen = Callback::new(move |()| {
+        run_commit(&|q| {
+            q.range = EventsRange::Last7d;
+            q.page = 1;
+        });
+    });
 
     let show_topic = fixed_topic.get_value().is_none();
-    let skeleton = move || view! { <TableSkeleton columns=BROWSER_COLUMNS.to_vec() /> };
 
     view! {
         <Flex vertical=true gap=FlexGap::Large attr:data-testid="photon-events-browser">
             <EventFilterToolbar filters=filters topics=topics show_topic=show_topic on_search=on_search />
-            <Suspense fallback=skeleton>
-                {move || events_res.get().map(|res| match res {
-                    Ok(EventsPage { exact_id: Some(id), .. }) => view! { <OpenEvent id=id /> }.into_any(),
-                    Ok(page) if page.rows.is_empty() => {
-                        let q = query.get_untracked();
-                        events_empty_state(&q, Callback::new(move |()| run_commit(&|q| {
-                            q.range = EventsRange::Last7d;
-                            q.page = 1;
-                        })))
-                    }
-                    Ok(page) => {
-                        let count = page_count(&page);
-                        let caption = caption(&page);
-                        view! {
-                            <Flex vertical=true gap=FlexGap::Medium>
-                                <EventsDataTable rows=page.rows show_topic=show_topic />
-                                <Flex wrap=FlexWrap::Wrap justify=FlexJustify::SpaceBetween align=FlexAlign::Center>
-                                    <Caption1 attr:data-testid="photon-events-caption">{caption}</Caption1>
-                                    <div data-testid="photon-events-pagination">
-                                        <Pagination config=PaginationConfig::new(page_sig.into(), Signal::derive(move || count)) />
-                                    </div>
-                                </Flex>
+            {move || {
+                loaded
+                    .with(|p| p.as_ref().and_then(|p| p.exact_id.clone()))
+                    .map(|id| view! { <OpenEvent id=id /> })
+            }}
+            <Flex vertical=true gap=FlexGap::Medium>
+                <EventsDataTable query=query show_topic=show_topic loaded=loaded widen=widen />
+                {move || {
+                    loaded
+                        .with(|p| p.as_ref().filter(|p| !p.rows.is_empty()).map(|p| (page_count(p), caption(p))))
+                        .map(|(count, caption)| view! {
+                            <Flex wrap=FlexWrap::Wrap justify=FlexJustify::SpaceBetween align=FlexAlign::Center>
+                                <Caption1 attr:data-testid="photon-events-caption">{caption}</Caption1>
+                                <div data-testid="photon-events-pagination">
+                                    <Pagination config=PaginationConfig::new(page_sig.into(), Signal::derive(move || count)) />
+                                </div>
                             </Flex>
-                        }.into_any()
-                    }
-                    Err(e) if crate::permissions::denied_resource(&e.to_string()).is_some() => {
-                        server_fn_error_or_denied(&e, "see this topic's events")
-                    }
-                    Err(e) => view! {
-                        <ListLoadError
-                            what="events"
-                            error=e
-                            on_retry=Callback::new(move |()| events_res.refetch())
-                        />
-                    }
-                    .into_any(),
-                })}
-            </Suspense>
+                        })
+                }}
+            </Flex>
         </Flex>
     }
 }
