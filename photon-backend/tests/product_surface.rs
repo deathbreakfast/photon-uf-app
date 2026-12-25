@@ -305,9 +305,15 @@ fn index_pages_testid_and_list_bindings_happy_path() {
         );
     }
     let browser = read_app("components/events_table.rs");
-    for needle in ["get_events_page", "get_topics"] {
-        assert!(browser.contains(needle), "EventsBrowser missing `{needle}`");
-    }
+    assert!(
+        browser.contains("get_topics"),
+        "EventsBrowser missing `get_topics`"
+    );
+    let table = read_app("components/events_data_table.rs");
+    assert!(
+        table.contains("get_events_page"),
+        "EventsDataTable missing `get_events_page`"
+    );
 }
 
 #[test]

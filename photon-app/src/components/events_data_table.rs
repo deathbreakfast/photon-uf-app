@@ -99,10 +99,14 @@ pub fn EventsDataTable(
     /// Searches the last 7 days, for the empty state's button.
     widen: Callback<()>,
 ) -> impl IntoView {
+    // False while a page loads, so the table reads as a skeleton to the page and its tests.
+    let settled = RwSignal::new(false);
     let fetcher: PageFetcher = Arc::new(move |_request: PageRequest| {
         let q = query.get();
+        settled.set(false);
         Box::pin(async move {
             let result = get_events_page(q.clone()).await;
+            settled.set(true);
             match result {
                 Ok(page) => {
                     let items = page.rows.iter().cloned().map(event_record).collect();
@@ -158,7 +162,7 @@ pub fn EventsDataTable(
     list.breakpoint_px = Some(600);
 
     view! {
-        <div data-testid="photon-events-table">
+        <div data-testid=move || if settled.get() { "photon-events-table" } else { "photon-table-skeleton" }>
             <DataTable
                 data_source=source
                 paging=PagingMode::None
