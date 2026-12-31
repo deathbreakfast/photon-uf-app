@@ -333,13 +333,40 @@ fn require_session(ctx: &higgs::Higgs) -> Result<(), ServerFnError> {
         .map_err(|e| map_ops_err(&e))
 }
 
-/// The label Photon records as `by` for an action: the session user.
+/// The label Photon records as `by` for an action: the session user's display name, or
+/// their id when no profile name is readable.
 #[cfg(feature = "ssr")]
-fn actor_label(ctx: &higgs::Higgs) -> Result<String, ServerFnError> {
+async fn actor_label(ctx: &higgs::Higgs) -> Result<String, ServerFnError> {
     require_session(ctx)?;
-    Ok(ctx.session_user_id().map_or_else(String::new, |id| {
-        id.strip_prefix("user:").unwrap_or(id).to_string()
-    }))
+    let id = ctx
+        .session_user_id()
+        .map_or("", |id| id.strip_prefix("user:").unwrap_or(id));
+    let name = display_name(ctx, id).await;
+    Ok(label_for(id, name.as_deref()))
+}
+
+/// `name` trimmed when it has text, else `id`.
+#[cfg(feature = "ssr")]
+fn label_for(id: &str, name: Option<&str>) -> String {
+    name.map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(id)
+        .to_string()
+}
+
+/// The session user's Lepton profile display name, read as the session actor. `None` when
+/// the user has no profile or it can't be read; the caller falls back to the id.
+#[cfg(feature = "ssr")]
+async fn display_name(ctx: &higgs::Higgs, id: &str) -> Option<String> {
+    use valence::{RecordId, RecordPredicate};
+
+    let v = ctx.valence().ok()?;
+    let profile = lepton::generated::UserProfile::query(&v, valence::use_!(r"When you pause, resume, replay, retry or skip a Photon subscription, we **load your profile display name** to record who did it, so the subscription page can say who paused it."))
+        .where_user(RecordPredicate::Equals(RecordId::new("user", id)))
+        .first()
+        .await
+        .ok()??;
+    Some(profile.display_name().clone())
 }
 
 /// The stall threshold from [`StallAfter`] context, else five minutes.
@@ -778,7 +805,7 @@ pub async fn pause_subscription(
     subscription_id: String,
 ) -> Result<(), ServerFnError> {
     let ctx = higgs::Higgs::from_request().await?;
-    let by = actor_label(&ctx)?;
+    let by = actor_label(&ctx).await?;
     let photon = photon_from_context()?;
     let sub = action_target(&photon, &subscription_id, "pause").await?;
     require_subscription(&subscription_id, "Edit").await?;
@@ -802,7 +829,7 @@ pub async fn resume_subscription(
     subscription_id: String,
 ) -> Result<(), ServerFnError> {
     let ctx = higgs::Higgs::from_request().await?;
-    let by = actor_label(&ctx)?;
+    let by = actor_label(&ctx).await?;
     let photon = photon_from_context()?;
     let sub = action_target(&photon, &subscription_id, "resume").await?;
     require_subscription(&subscription_id, "Edit").await?;
@@ -826,7 +853,7 @@ pub async fn skip_subscription_to_latest(
     subscription_id: String,
 ) -> Result<u64, ServerFnError> {
     let ctx = higgs::Higgs::from_request().await?;
-    let by = actor_label(&ctx)?;
+    let by = actor_label(&ctx).await?;
     let photon = photon_from_context()?;
     action_target(&photon, &subscription_id, "skip").await?;
     require_subscription(&subscription_id, "Edit").await?;
@@ -871,7 +898,7 @@ pub async fn replay_subscription(
     from_value: String,
 ) -> Result<ReplayPreviewSummary, ServerFnError> {
     let ctx = higgs::Higgs::from_request().await?;
-    let by = actor_label(&ctx)?;
+    let by = actor_label(&ctx).await?;
     let photon = photon_from_context()?;
     let point = replay_point(&from_kind, &from_value).map_err(ServerFnError::new)?;
     action_target(&photon, &subscription_id, "replay").await?;
@@ -889,7 +916,7 @@ pub async fn retry_subscription_now(
     subscription_id: String,
 ) -> Result<(), ServerFnError> {
     let ctx = higgs::Higgs::from_request().await?;
-    let by = actor_label(&ctx)?;
+    let by = actor_label(&ctx).await?;
     let photon = photon_from_context()?;
     action_target(&photon, &subscription_id, "retry").await?;
     require_subscription(&subscription_id, "Run").await?;
@@ -1306,6 +1333,13 @@ mod reveal_log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn label_prefers_a_trimmed_display_name() {
+        assert_eq!(label_for("kenji", Some("  Kenji Mori ")), "Kenji Mori");
+        assert_eq!(label_for("kenji", Some("   ")), "kenji");
+        assert_eq!(label_for("kenji", None), "kenji");
+    }
 
     #[test]
     fn redacted_topic_keeps_only_the_name() {
