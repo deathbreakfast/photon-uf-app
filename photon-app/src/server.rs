@@ -366,7 +366,7 @@ async fn display_name(ctx: &higgs::Higgs, id: &str) -> Option<String> {
         .first()
         .await
         .ok()??;
-    Some(profile.display_name().to_string())
+    Some(profile.display_name().clone())
 }
 
 /// The stall threshold from [`StallAfter`] context, else five minutes.
